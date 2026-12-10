@@ -1,0 +1,12 @@
+# 官方 Team patch（DSH 0.2.2-rc.5）
+# 依据：/dsh/node_modules/@deepseek-ai/dsh/docs/user/guide/python-sdk.zh.md §启用 Team 模式
+#   把 Team patch 保存为 team-mode.yml，用启动器 --patch 叠加：
+#     - id: agent-team
+#       config:
+#         defaultEnabled: true
+# 注意（同一文档）：该 patch 会替换 agent-team 的整个 config，故必须把 headless profile
+# 原有的 maxTasks（headless --dump-config 实测 256）一起写上，否则会丢。
+- id: agent-team
+  config:
+    defaultEnabled: true
+    maxTasks: 256

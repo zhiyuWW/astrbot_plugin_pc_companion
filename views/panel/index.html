@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>电脑助手 · 面板</title>
+<style>
+  :root {
+    --bg: #0f1218; --card: #171c25; --line: #263040; --text: #e6e9ef;
+    --muted: #8b97a8; --accent: #4f8cff; --ok: #3ecf8e; --warn: #f5a623; --bad: #ff5c5c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px 24px 40px; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 12px; margin-bottom: 18px; }
+  .banner {
+    display: none; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px;
+    background: #3a2410; border: 1px solid #7a4a12; color: #ffd9a8; white-space: pre-wrap;
+  }
+  .banner.show { display: block; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-bottom: 22px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .card .label { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .card .value { font-size: 16px; font-weight: 600; word-break: break-all; }
+  .card .hint { color: var(--muted); font-size: 12px; margin-top: 4px; word-break: break-all; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .toolbar .spacer { flex: 1; }
+  button, select {
+    background: var(--card); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer;
+  }
+  button.active { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .55; cursor: default; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 13px; vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; background: #141922; }
+  tr:last-child td { border-bottom: none; }
+  td.mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .empty, .error { color: var(--muted); padding: 16px; text-align: center; }
+  .error { color: var(--bad); text-align: left; white-space: pre-wrap; }
+  .hidden { display: none; }
+  .tabs { display: flex; gap: 4px; margin: 0 0 18px; border-bottom: 1px solid var(--line); }
+  .tabs button { background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 14px; color: var(--muted); }
+  .tabs button.active { border-bottom-color: var(--accent); color: var(--accent); }
+  .notice { background: #12251a; border: 1px solid #1f5c3a; color: #b8f0cf; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; white-space: pre-wrap; }
+  .notice.hidden { display: none; }
+  .group { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  .group summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+  .group summary:focus-visible { outline: 2px solid currentColor; }
+  .group h2 { font-size: 15px; margin: 0 0 2px; }
+  .group h3 { font-size: 13px; margin: 0 0 6px; color: var(--muted); }
+  .group .ghint { color: var(--muted); font-size: 12px; margin: 0 0 8px; }
+  .group .subgroup { border-top: 1px dashed var(--line); margin-top: 12px; padding-top: 12px; }
+  .field { display: grid; grid-template-columns: minmax(180px, 260px) 1fr; gap: 8px 16px; padding: 9px 0; border-bottom: 1px solid rgba(38, 48, 64, .55); align-items: start; }
+  .field:last-child { border-bottom: none; }
+  .field .name { font-size: 13px; word-break: break-word; }
+  .field .key { color: var(--muted); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin-top: 2px; }
+  .field .hint { color: var(--muted); font-size: 11px; margin-top: 3px; }
+  .field input[type=text], .field input[type=number], .field textarea, .field select {
+    width: 100%; max-width: 680px; background: #10151d; color: var(--text);
+    border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 13px; font-family: inherit;
+  }
+  .field textarea { min-height: 66px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .field input[type=checkbox] { width: 16px; height: 16px; margin-top: 5px; }
+  .field.invalid input, .field.invalid textarea, .field.invalid select { border-color: var(--bad); }
+  .field .ferr { color: var(--bad); font-size: 12px; margin-top: 4px; }
+  .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--line); color: var(--muted); margin-left: 6px; }
+  .badge.need { border-color: #7a4a12; color: #ffd9a8; }
+</style>
+</head>
+<body>
+  <h1>电脑助手 · 面板</h1>
+  <div class="sub">本面板只读取本插件自己的数据目录与配置文件（审计日志 / 截图列表 / 配置），不访问生活插件的数据。</div>
+
+  <div id="banner" class="banner"></div>
+
+  <nav class="tabs" aria-label="页面切换">
+    <button type="button" id="page-btn-data" class="active">概览与数据</button>
+    <button type="button" id="page-btn-config">配置</button>
+  </nav>
+
+  <div id="page-data">
+    <section id="overview" aria-label="概览">
+      <div class="grid" id="overview-cards">
+        <div class="card"><div class="label">加载中</div><div class="value">…</div></div>
+      </div>
+    </section>
+
+    <section aria-label="数据列表">
+      <div class="toolbar">
+        <button type="button" id="tab-audit" class="active" data-kind="audit">审计记录</button>
+        <button type="button" id="tab-shots" data-kind="shots">截图列表</button>
+        <span class="spacer"></span>
+        <label for="limit" class="sub" style="margin:0">条数</label>
+        <select id="limit">
+          <option value="20">20</option>
+          <option value="50" selected>50</option>
+          <option value="100">100</option>
+          <option value="200">200</option>
+        </select>
+        <button type="button" id="refresh">刷新</button>
+      </div>
+      <div id="list-status" class="sub"></div>
+      <table id="audit-table">
+        <thead>
+          <tr><th style="width:170px">时间</th><th style="width:120px">动作</th><th style="width:70px">允许</th><th style="width:110px">用户</th><th title="模型轮次是整次请求的用量，不按动作分摊">Token 用量</th><th>摘要</th></tr>
+        </thead>
+        <tbody id="audit-body"></tbody>
+      </table>
+      <details id="host-rounds">
+        <summary>模型请求用量（最近 512 条宿主事件，不分摊到动作）</summary>
+        <div id="host-round-list" class="sub"></div>
+      </details>
+      <table id="shots-table" class="hidden">
+        <thead>
+          <tr><th>文件名</th><th style="width:170px">时间</th><th style="width:100px">大小</th></tr>
+        </thead>
+        <tbody id="shots-body"></tbody>
+      </table>
+      <div id="list-error" class="error hidden"></div>
+    </section>
+  </div>
+
+  <div id="page-config" class="hidden">
+    <div class="notice hidden" id="config-notice"></div>
+    <div class="toolbar">
+      <button type="button" id="config-save">保存配置</button>
+      <button type="button" id="config-reload">重新读取</button>
+      <span class="spacer"></span>
+      <span id="config-meta" class="sub" style="margin:0"></span>
+    </div>
+    <div id="config-status" class="sub"></div>
+    <div id="config-result" class="notice hidden"></div>
+    <div id="config-error" class="error hidden"></div>
+    <div id="config-form"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

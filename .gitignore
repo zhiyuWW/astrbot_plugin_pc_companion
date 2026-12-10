@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+*.egg-info/
+
+# 系统
+.DS_Store
+
+# 运行产物 / 数据：一律不入库
+data/
+shots/
+jobs/
+audit/
+gateway/
+dist/
+*.zip
+*.db
+*.db-journal
+*.log
+*.bak
+.env
+*.bak-*
+.bak-bootstrap
+
+# 内部项目记忆与账本（绝不入库/推送）
+.dsh-ledger.json
+/astrbot_plugin_pc_companion-ledger-memory/

@@ -1,0 +1,8 @@
+# r20：network=false 时的联网阻断 patch（随包静态版）。
+# 运行时按 dsh-base 实际探测到的 id 在任务目录里生成同形 nonet.yml；本文件是探测失败/手工排查兜底。
+- id: tool-web
+  disabled: true
+- id: web-fetch-http
+  disabled: true
+- id: web-search-deepseek
+  disabled: true

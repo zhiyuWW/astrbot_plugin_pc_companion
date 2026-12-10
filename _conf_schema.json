@@ -1,0 +1,450 @@
+{
+  "enabled": {
+    "type": "bool",
+    "description": "总开关：启用电脑操作（CUA）能力",
+    "default": true,
+    "hint": "关闭后不注册任何工具、不启动本地网关；重新打开需重载插件"
+  },
+  "model": {
+    "type": "object",
+    "description": "CUA 独立模型",
+    "hint": "电脑操作/续跑使用的模型，与陪伴/记忆插件所用模型解耦；留空 = 沿用宿主当前模型，不写死任何厂商。",
+    "items": {
+      "provider_id": {
+        "type": "string",
+        "description": "模型提供方 ID",
+        "default": "",
+        "hint": "留空=沿用宿主默认；填 AstrBot「服务提供商」里已存在的 ID（如 deepseek / openai），不写死厂商。"
+      },
+      "model_name": {
+        "type": "string",
+        "description": "模型名称",
+        "default": "",
+        "hint": "留空=沿用宿主默认；填该提供方下的模型名（如 deepseek-chat），不写死厂商。"
+      },
+      "temperature": {
+        "type": "string",
+        "description": "采样温度",
+        "default": "",
+        "hint": "留空=沿用宿主默认；可填 0–2 的数值（如 0.3），不填就不改宿主默认。"
+      }
+    }
+  },
+  "remote": {
+    "type": "object",
+    "description": "远程访问与链接",
+    "hint": "公网/局域网链接与 DSH 网关；端口被占用时网关启动失败",
+    "items": {
+      "link_public_enabled": {
+        "type": "bool",
+        "description": "允许生成公网链接",
+        "default": true,
+        "hint": "关闭后只生成局域网可访问的链接"
+      },
+      "link_ttl_minutes": {
+        "type": "int",
+        "description": "公网链接有效期（分钟）",
+        "default": 120,
+        "hint": "1~120；硬上限不会被配置绕过",
+        "min": 1,
+        "max": 120,
+        "slider": true
+      },
+      "link_lan_ttl_minutes": {
+        "type": "int",
+        "description": "局域网链接有效期（分钟）",
+        "default": 0,
+        "hint": "0=不限期",
+        "min": 0,
+        "max": 1440,
+        "slider": true
+      },
+      "gateway_port": {
+        "type": "int",
+        "description": "本机 DSH 网关监听端口",
+        "default": 8765,
+        "hint": "1~65535；改端口后需重启网关",
+        "min": 1,
+        "max": 65535
+      },
+      "public_base_url": {
+        "type": "string",
+        "description": "公网基址（外部隧道模式）",
+        "default": "",
+        "hint": "留空=沿用 cloudflared 临时隧道（默认）；填了就不启动 cloudflared，链接直接拼 <基址>/p/<一次性口令>。只接受 http(s) 站点根（如 https://pc.example.com；不能带路径/查询串，尾部 / 会被去掉）"
+      },
+      "public_proxy_port": {
+        "type": "int",
+        "description": "外部隧道模式的口令代理固定端口",
+        "default": 18779,
+        "hint": "仅在填了公网基址时生效；1~65535。端口被占用/绑定失败会让公网链接失败（不会退回临时端口），需与外部隧道指向的本机端口一致",
+        "min": 1,
+        "max": 65535
+      },
+      "api_key": {
+        "type": "string",
+        "description": "DSH 网关鉴权密钥（敏感项）",
+        "default": "",
+        "hint": "留空=不鉴权；配置后日志与界面只显示是否已配置，不回显明文",
+        "secret": true,
+        "obvious_hint": true
+      }
+    }
+  },
+  "overlay": {
+    "type": "object",
+    "description": "屏幕叠加层提示",
+    "hint": "只读、点击穿透、截图拍不到的桌面提示层",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "屏幕操作提示总开关",
+        "default": true,
+        "hint": "环境变量 BL_OVERLAY=0 可急救关闭；需重载生效"
+      },
+      "session": {
+        "type": "bool",
+        "description": "常驻操作态提示（顶部状态条+细边框）",
+        "default": true,
+        "hint": "关闭后只显示单次动作反馈"
+      },
+      "idle_turns": {
+        "type": "int",
+        "description": "连续多少轮无电脑操作后收起提示框",
+        "default": 2,
+        "hint": "隐藏项：连续 N 轮未命中且期间无 pc_* 工具才收尾（1~10）",
+        "min": 1,
+        "max": 10
+      },
+      "opacity": {
+        "type": "float",
+        "description": "叠加层透明度",
+        "default": 0.9,
+        "hint": "0.2~1.0；越小越透明",
+        "min": 0.2,
+        "max": 1,
+        "step": 0.05,
+        "slider": true
+      },
+      "theme": {
+        "type": "string",
+        "description": "叠加层配色",
+        "default": "deepseek",
+        "hint": "改动后需重载生效",
+        "options": [
+          "deepseek",
+          "cyan",
+          "amber",
+          "mono"
+        ]
+      }
+    }
+  },
+  "screen": {
+    "type": "object",
+    "description": "读屏与桌面动作",
+    "hint": "无障碍树读取、按 ref 点击/输入与截图",
+    "items": {
+      "screenshot_max_width": {
+        "type": "int",
+        "description": "截图最大宽度（像素）",
+        "default": 1280,
+        "hint": "320~7680；旧截图通道兼容项，保留消费点",
+        "min": 320,
+        "max": 7680
+      },
+      "screenshot_quality": {
+        "type": "int",
+        "description": "截图质量",
+        "default": 70,
+        "hint": "1~100；越低越省流量、字越糊",
+        "min": 1,
+        "max": 100,
+        "slider": true
+      },
+      "actions_per_minute": {
+        "type": "int",
+        "description": "每分钟桌面动作上限",
+        "default": 30,
+        "hint": "1~600；含坐标点击等所有动作",
+        "min": 1,
+        "max": 600
+      },
+      "click_ref_engine": {
+        "type": "string",
+        "description": "点击引用引擎",
+        "default": "ax",
+        "hint": "隐藏项：当前仅支持 ax（无障碍 ref）"
+      },
+      "look_cap": {
+        "type": "int",
+        "description": "每轮取图上限",
+        "default": 3,
+        "hint": "隐藏项：原插件无面板项，仅代码默认",
+        "min": 1,
+        "max": 10
+      },
+      "look_verify_extra": {
+        "type": "int",
+        "description": "点后复核额外取图次数",
+        "default": 1,
+        "hint": "隐藏项：0=不复核",
+        "min": 0,
+        "max": 5
+      }
+    }
+  },
+  "task": {
+    "type": "object",
+    "description": "任务执行、限流与续跑",
+    "hint": "单次任务超时、频率限制、去重与停下后续跑",
+    "items": {
+      "timeout_seconds": {
+        "type": "int",
+        "description": "单次任务最长执行时间（秒）",
+        "default": 600,
+        "hint": "30~3600",
+        "min": 30,
+        "max": 3600
+      },
+      "rate_limit_minutes": {
+        "type": "int",
+        "description": "同一用户受理间隔（分钟）",
+        "default": 2,
+        "hint": "0=不限制",
+        "min": 0,
+        "max": 1440
+      },
+      "dedupe_minutes": {
+        "type": "int",
+        "description": "相同任务去重窗口（分钟）",
+        "default": 10,
+        "hint": "0=不去重",
+        "min": 0,
+        "max": 1440
+      }
+    }
+  },
+  "safety": {
+    "type": "object",
+    "description": "权限、身份与反馈",
+    "hint": "管理员名单、群聊开关、回复长度与开跑反馈",
+    "items": {
+      "admin_qq_ids": {
+        "type": "string",
+        "description": "管理员 QQ 名单（逗号分隔，敏感项）",
+        "default": "",
+        "hint": "留空=不设管理员；不要在公开日志或截图里暴露",
+        "obvious_hint": true
+      },
+      "allow_group": {
+        "type": "bool",
+        "description": "允许群聊使用",
+        "default": false,
+        "hint": "默认关闭：群聊中任何人都可能触发桌面操作，风险高"
+      },
+      "max_reply_chars": {
+        "type": "int",
+        "description": "单条回复字数上限",
+        "default": 1200,
+        "hint": "100~4000",
+        "min": 100,
+        "max": 4000
+      },
+      "start_ack_enabled": {
+        "type": "bool",
+        "description": "每轮首个工具调用时先回一句「稍等」",
+        "default": true,
+        "hint": "关闭后无即时反馈，长任务看起来像没反应"
+      },
+      "continuous_run": {
+        "type": "bool",
+        "description": "连续执行：一次把当前任务做完",
+        "default": true,
+        "hint": "默认开：明确下达的电脑任务连续执行到目标完成，中途不为确认停下，只有不可逆/高风险操作或用户信息缺失才问；关闭=恢复每做一个动作先问一次"
+      }
+    }
+  },
+  "memory": {
+    "type": "object",
+    "description": "记忆联动（记忆插件）",
+    "hint": "对接记忆插件的外部记忆 API；默认关闭。开启并在下方填好 API Key 后，只在任务级里程碑（重要成果/环境级阻塞/偏好约定/环境事实）写一条短记忆；detail_level=off 时读写都关，summary 只写要点。只连本机回环地址。",
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "启用记忆联动",
+        "default": false,
+        "hint": "默认关闭；关闭时零网络请求、零开销。开启前请先在记忆插件里启用外部记忆接口并创建 API Key。开启后也只在任务级里程碑写入，不写逐步动作。"
+      },
+      "base_url": {
+        "type": "string",
+        "description": "记忆插件外部 API 地址",
+        "default": "http://127.0.0.1:18765",
+        "hint": "默认 http://127.0.0.1:18765，须与记忆插件「外部记忆接口」的监听地址/端口一致；只填本机回环地址。"
+      },
+      "api_key": {
+        "type": "string",
+        "description": "记忆插件 API Key（敏感项）",
+        "default": "",
+        "hint": "在记忆插件管理面板创建、至少含 read+write 权限的 mc_sk_ 密钥；只填这里，不要写进代码/日志/截图。",
+        "secret": true,
+        "obvious_hint": true
+      },
+      "timeout_seconds": {
+        "type": "int",
+        "description": "单次请求超时（秒）",
+        "default": 3,
+        "hint": "1~30；超时按「无记忆」降级，不会阻塞工具返回。",
+        "min": 1,
+        "max": 30
+      },
+      "detail_level": {
+        "type": "string",
+        "description": "记忆写入粒度",
+        "default": "summary",
+        "hint": "off=不写也不读；summary=只写要点（目标一句话+结果成败+一句关键事实，≤120 字，默认）；full=按原文写入（仅排障用）。",
+        "options": [
+          "off",
+          "summary",
+          "full"
+        ]
+      },
+      "max_items": {
+        "type": "int",
+        "description": "单次读取条数上限",
+        "default": 5,
+        "hint": "1~20；recall 最多取这么多条，配合查询只取与本任务相关的少量条目。",
+        "min": 1,
+        "max": 20
+      }
+    }
+  },
+  "admin": {
+    "type": "object",
+    "description": "面板访问控制",
+    "hint": "面板默认只对 AstrBot 管理员（仪表盘账号 / 访问控制里的管理员 ID）开放；这里的名单只做额外放行，留空不影响管理员访问",
+    "items": {
+      "panel_user_ids": {
+        "type": "string",
+        "description": "可选：额外允许访问面板的 dashboard 用户名（逗号分隔，敏感项）",
+        "default": "",
+        "hint": "默认留空 = 只认 AstrBot 管理员。仅在需要额外放行非管理员账号时填写；不要写进日志或截图",
+        "obvious_hint": true
+      }
+    }
+  },
+  "experience": {
+    "type": "object",
+    "description": "经验相关性过滤",
+    "hint": "默认收起；控制走不通的经验是否还当正路召回",
+    "items": {
+      "experience_filter_off_target": {
+        "type": "bool",
+        "description": "召回时过滤无效经验（off_target）",
+        "default": true,
+        "hint": "开=只把走通过的正路经验注入；关=回到旧行为（无效路也会被召回，但仍只作一行反例提示）"
+      }
+    }
+  },
+  "advanced": {
+    "type": "object",
+    "description": "DSH 子任务与实验开关",
+    "hint": "默认收起；改动前请确认路径与超时",
+    "items": {
+      "workspace_dir": {
+        "type": "string",
+        "description": "沟通协作工作目录（本机路径，敏感项）",
+        "default": "~/Documents/AstrBot工作区",
+        "hint": "桌面动作读写文件的根，支持 ~；与下方「DSH 任务工作区」是两个不同的键，不要混用",
+        "obvious_hint": true
+      },
+      "dsh": {
+        "type": "object",
+        "description": "DSH 子任务",
+        "hint": "把写代码/跑命令交给本机 DeepSeek Harness",
+        "items": {
+          "enabled": {
+            "type": "bool",
+            "description": "允许把写代码/跑命令交给本机 DSH",
+            "default": true,
+            "hint": "关闭后只保留电脑操作能力"
+          },
+          "ptc": {
+            "type": "bool",
+            "description": "PTC（run_code 程序式执行器）",
+            "default": true,
+            "hint": "关闭后只走逐条命令"
+          },
+          "timeout_seconds": {
+            "type": "int",
+            "description": "单次 DSH 子任务默认超时（秒）",
+            "default": 600,
+            "hint": "30~1800",
+            "min": 30,
+            "max": 1800
+          },
+          "max_timeout_seconds": {
+            "type": "int",
+            "description": "DSH 子任务超时上限（秒）",
+            "default": 1800,
+            "hint": "60~1800；单次任务不得申请超过此值",
+            "min": 60,
+            "max": 1800
+          },
+          "workspace": {
+            "type": "string",
+            "description": "DSH 任务工作区根目录（本机路径，敏感项）",
+            "default": "~/Documents/AstrBot工作区",
+            "hint": "兼容旧键；新会话实际使用下面的「DSH 会话唯一工作空间」",
+            "obvious_hint": true
+          },
+          "workspace_dir": {
+            "type": "string",
+            "description": "DSH 会话唯一允许的工作空间（绝对路径，敏感项）",
+            "default": "~/Documents/AstrBot工作区",
+            "hint": "必须存在且是目录；支持 ~ 展开或绝对路径，相对路径/不存在/非目录一律拒绝创建 DSH 会话（fail-closed）。会话 cwd 落在它下面的 dsh/<时间>-<id>",
+            "obvious_hint": true
+          },
+          "full_access": {
+            "type": "bool",
+            "description": "新 DSH 会话允许完全访问（默认关=受限）",
+            "default": false,
+            "hint": "关（默认）=--permission-mode workspace-write + --add-dir <工作空间>，文件只能写工作空间内；开=--permission-mode danger-full-access（无文件沙箱，显式退回）"
+          },
+          "agent_teams": {
+            "type": "bool",
+            "description": "新 DSH 会话默认启用子代理团队",
+            "default": true,
+            "hint": "开=官方 Team patch（agent-team.config.defaultEnabled=true，见 DSH docs/user/guide/python-sdk.zh.md）；关=沿用 DSH 默认关闭"
+          },
+          "net_default": {
+            "type": "bool",
+            "description": "默认允许联网",
+            "default": false,
+            "hint": "即使打开，仍需一次性授权后才可联网"
+          },
+          "net_grant_ttl_seconds": {
+            "type": "int",
+            "description": "联网授权有效期（秒）",
+            "default": 300,
+            "hint": "30~1800",
+            "min": 30,
+            "max": 1800
+          }
+        }
+      },
+      "plan_run_enabled": {
+        "type": "bool",
+        "description": "注册 pc_plan_run 批处理工具（默认开）",
+        "default": true,
+        "hint": "开=模型可一次提交 1~8 个连续动作，减少一步一往返；关=该工具彻底不注册，需重载生效"
+      },
+      "voice_hold_enabled": {
+        "type": "bool",
+        "description": "PC 操作期间向本轮注入临时提示，让她只发文字（零改陪伴/记忆，不进记忆）",
+        "default": true,
+        "hint": "关闭后恢复原语音行为；修改下一轮生效，无需重载"
+      }
+    }
+  }
+}

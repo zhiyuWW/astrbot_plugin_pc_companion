@@ -1,0 +1,7 @@
+# r20：headless 子进程启用 PTC（程序式工具执行器）——内容取自 DSH 0.2.2-rc.5 实测侦察
+# （.dsh-switchman/dsh-as-tool-recon.md §5）。一个 scope 只允许一个 executor，故先停 native。
+- id: tool-executor-native
+  disabled: true
+- id: tool-executor-ptc
+  disabled: false
+  config: { maxSubCallsPerMinute: 1024, maxParallelSubCalls: 10 }

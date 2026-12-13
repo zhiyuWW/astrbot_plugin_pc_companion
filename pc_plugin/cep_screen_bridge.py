@@ -336,7 +336,7 @@ class CepScreenBridge:
         except Exception:
             pass
 
-    def on_shot_saved(self, path: str, *, app_name: str = "", action: str = "") -> None:
+    def on_shot_saved(self, path: str, *, app_name: str = "", action: str = "", force_emit: bool = False) -> None:
         try:
             now = time.time()
             with self._lock:
@@ -376,7 +376,7 @@ class CepScreenBridge:
             jpg_bytes, w, h = compressed
             sha1 = hashlib.sha1(jpg_bytes).hexdigest()
             with self._lock:
-                if sha1 == self._frame_sha1 and not self._frame_privacy_masked:
+                if (not force_emit) and sha1 == self._frame_sha1 and not self._frame_privacy_masked:
                     return
                 self._frame_seq += 1
                 self._frame_sha1 = sha1
@@ -423,12 +423,21 @@ class CepScreenBridge:
 
     async def action_latest_frame(self, payload: dict[str, Any], auth_ctx: dict[str, Any] | None = None) -> dict[str, Any]:
         uid = str((auth_ctx or {}).get("user_id") or payload.get("user_id") or "default").strip()
+        force = bool(payload.get("force", False))
         now = time.time()
         with self._lock:
             self._prune_leases_locked(now)
             lease = self._leases.get(uid)
+            if force:
+                self._leases[uid] = {"in_room": True, "viewer_open": True, "expires_at": now + _DEFAULT_LEASE_TTL_SECONDS}
+                lease = self._leases[uid]
             if not lease or not lease.get("in_room") or not lease.get("viewer_open"):
                 return {"ok": True, "streaming": False, "has_frame": False, "privacy_masked": False}
+            need_fresh = force or (not self._frame_jpeg) or ((now - self._frame_ts) > 2.0)
+        if need_fresh:
+            await self._capture_and_push_screen(app_name=self._active_app, action=self._active_action or "实时画面", force_emit=force)
+        now = time.time()
+        with self._lock:
             fresh = (now - self._frame_ts) <= _FRAME_TTL_SECONDS if self._frame_ts > 0 else False
             if self._frame_privacy_masked and fresh:
                 return {
@@ -465,7 +474,7 @@ class CepScreenBridge:
                 "image_base64": base64.b64encode(self._frame_jpeg).decode("ascii"),
             }
 
-    async def _capture_and_push_screen(self, app_name: str = "", action: str = "正在查看电脑屏幕") -> None:
+    async def _capture_and_push_screen(self, app_name: str = "", action: str = "正在查看电脑屏幕", *, force_emit: bool = False) -> None:
         tmp_path = os.path.join(tempfile.gettempdir(), f"pc_cep_shot_{int(time.time() * 1000)}.jpg")
         try:
             if sys.platform == "darwin":
@@ -475,7 +484,7 @@ class CepScreenBridge:
                 )
                 await asyncio.wait_for(proc.wait(), timeout=6.0)
                 if os.path.isfile(tmp_path):
-                    self.on_shot_saved(tmp_path, app_name=app_name, action=action)
+                    self.on_shot_saved(tmp_path, app_name=app_name, action=action, force_emit=force_emit)
         except Exception as exc:
             log.debug("[cep_screen_bridge] capture failed: %s", exc)
         finally:
@@ -516,6 +525,70 @@ class CepScreenBridge:
             log.debug("[cep_screen_bridge] shared flow_run skipped: %s", exc)
         return ""
 
+    async def _click_ax_button_by_title(self, keywords: tuple[str, ...]) -> str:
+        """通过 macOS AX 树查找并点击目标按钮（如微信登录入口的「进入微信」）。"""
+        try:
+            from pc_core import pc_ax, pc_native
+            snap = await asyncio.to_thread(pc_ax.snapshot_front_app)
+            elements = snap.get("elements") if isinstance(snap, dict) else None
+            if not isinstance(elements, list):
+                return ""
+            for el in elements:
+                if not isinstance(el, dict):
+                    continue
+                title = str(el.get("title") or el.get("name") or el.get("desc") or "").strip()
+                if not title:
+                    continue
+                if any(k in title for k in keywords):
+                    box = el.get("box") or el.get("frame")
+                    if isinstance(box, (list, tuple)) and len(box) >= 4:
+                        cx = int(float(box[0]) + float(box[2]) * 0.5)
+                        cy = int(float(box[1]) + float(box[3]) * 0.5)
+                        await asyncio.to_thread(pc_native.cg_click, cx, cy)
+                        await asyncio.sleep(1.0)
+                        return title
+                    ref = el.get("ref")
+                    if ref and hasattr(pc_ax, "invoke"):
+                        await asyncio.to_thread(pc_ax.invoke, str(ref))
+                        await asyncio.sleep(1.0)
+                        return title
+        except Exception as exc:
+            log.debug("[cep_screen_bridge] ax click skipped: %s", exc)
+        return ""
+
+    async def _generate_natural_reply(self, task: str, action_facts: str) -> str:
+        """使用宿主 LLM + 角色人格生成自然口语回复，避免机械模板句式。"""
+        ctx = self._context
+        if ctx is None:
+            return action_facts
+        try:
+            provider = ctx.get_using_provider()
+            if provider is None:
+                return action_facts
+            persona_prompt = ""
+            pm = getattr(ctx, "persona_manager", None)
+            if pm is not None:
+                try:
+                    p = await pm.get_default_persona_v3()
+                    if isinstance(p, dict):
+                        persona_prompt = str(p.get("prompt") or "")[:1200]
+                except Exception:
+                    pass
+            sys_prompt = (
+                (persona_prompt + "\n\n" if persona_prompt else "")
+                + "你正在和用户实时语音/文字相伴，刚刚帮他操作了电脑。请用你平时自然、亲切、简短的口语（1-2句话）告诉他操作结果，绝不要使用「已在电脑上为你打开xxx」这种客服模板句式。"
+            )
+            resp = await provider.text_chat(
+                prompt=f"用户刚才说：{task}\n实际执行结果：{action_facts}\n请自然回应他：",
+                system_prompt=sys_prompt,
+            )
+            text = str(getattr(resp, "completion_text", "") or "").strip()
+            if text:
+                return text
+        except Exception as exc:
+            log.debug("[cep_screen_bridge] natural reply fallback: %s", exc)
+        return action_facts
+
     async def action_dispatch_task(self, payload: dict[str, Any], auth_ctx: dict[str, Any] | None = None) -> dict[str, Any]:
         uid = str((auth_ctx or {}).get("user_id") or payload.get("user_id") or "default").strip()
         task = str(payload.get("task") or "").strip()
@@ -524,24 +597,33 @@ class CepScreenBridge:
 
         now = time.time()
         with self._lock:
-            # 自动为用户开启查看租约，确保画面能立刻推回手机
             self._leases[uid] = {"in_room": True, "viewer_open": True, "expires_at": now + _DEFAULT_LEASE_TTL_SECONDS}
         self.on_tool_start("pc_plan_run", app_name="")
 
-        async def _run() -> str:
+        async def _run() -> tuple[str, str]:
             import re
             low = task.lower()
-            # 1) 网址直开
             url_m = re.search(r"https?://\S+", task)
             if url_m and sys.platform == "darwin":
                 url = url_m.group(0)
                 p = await asyncio.create_subprocess_exec("open", url)
                 await asyncio.wait_for(p.wait(), timeout=8.0)
                 await asyncio.sleep(1.2)
-                await self._capture_and_push_screen(app_name="浏览器", action=f"已打开网页")
-                return f"已在电脑上打开链接：{url}"
+                await self._capture_and_push_screen(app_name="浏览器", action="已打开网页", force_emit=True)
+                return ("浏览器", f"打开了网页 {url}")
 
-            # 2) 常见应用打开映射（macOS）
+            if any(k in task for k in ("进入微信", "登录", "点那个", "点击", "点一下", "按一下")):
+                btn_keywords = ("进入微信", "登录") if "微信" in task else ()
+                if not btn_keywords:
+                    m = re.search(r'(?:点那个|点击|点一下|按一下)[「“"\s]*([^，。！？,.!?\s]{2,10})', task)
+                    if m:
+                        btn_keywords = (m.group(1),)
+                if btn_keywords:
+                    clicked = await self._click_ax_button_by_title(btn_keywords)
+                    if clicked:
+                        await self._capture_and_push_screen(app_name=self._active_app or "WeChat", action=f"已点击 {clicked}", force_emit=True)
+                        return (self._active_app or "WeChat", f"点击了界面上的「{clicked}」按钮")
+
             app_aliases = [
                 (("浏览器", "chrome", "谷歌浏览器"), ["Google Chrome", "Safari", "Arc", "Microsoft Edge"]),
                 (("safari",), ["Safari"]),
@@ -565,21 +647,27 @@ class CepScreenBridge:
                             if rc == 0:
                                 await asyncio.sleep(1.2)
                                 flow_note = await self._run_shared_flow_experience(task, app_name=app_name)
-                                await self._capture_and_push_screen(app_name=app_name, action=f"已打开 {app_name}")
+                                clicked = ""
+                                if not flow_note and app_name == "WeChat":
+                                    clicked = await self._click_ax_button_by_title(("进入微信", "登录", "Log In"))
+                                await self._capture_and_push_screen(app_name=app_name, action=f"已操作 {app_name}", force_emit=True)
                                 if flow_note:
-                                    return f"已在电脑上为你打开 {app_name}，并按共享经验完成了「{flow_note}」"
-                                return f"已在电脑上为你打开 {app_name}"
-            # 3) 直接匹配并执行与 QQ 共享的 flow_kb / flow_run 经验
+                                    return (app_name, f"打开了 {app_name}，并按共享经验完成了 {flow_note}")
+                                if clicked:
+                                    return (app_name, f"打开了 {app_name} 并点击了「{clicked}」进入主界面")
+                                return (app_name, f"打开了 {app_name}")
+
             flow_note = await self._run_shared_flow_experience(task, app_name="")
             if flow_note:
-                await self._capture_and_push_screen(app_name="", action=f"已执行 {flow_note}")
-                return f"已按共享经验在电脑上完成「{flow_note}」"
-            # 4) 兜底截屏反馈当前桌面状态
-            await self._capture_and_push_screen(app_name="", action="已查看当前电脑屏幕")
-            return f"已收到电脑指令「{task}」，已刷新电脑实时画面"
+                await self._capture_and_push_screen(app_name="", action=f"已执行 {flow_note}", force_emit=True)
+                return ("", f"按共享经验完成了 {flow_note}")
+
+            await self._capture_and_push_screen(app_name="", action="已刷新当前电脑屏幕", force_emit=True)
+            return ("", f"查看了当前电脑屏幕（指令：{task}）")
 
         try:
-            summary = await _run()
-            return {"ok": True, "summary": summary, "cua_active": True}
+            _app, facts = await _run()
+            natural = await self._generate_natural_reply(task, facts)
+            return {"ok": True, "summary": natural, "cua_active": True}
         except Exception as exc:
             return {"ok": False, "error": f"执行失败：{exc}"}

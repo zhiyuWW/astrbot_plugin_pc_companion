@@ -7,7 +7,7 @@
 - **AX 增量 Diff 与后台无打扰原语**：`pc_core/pc_ax.py` 新增 `diff_elements` / `snapshot_diff` 增量对比及后台 `invoke` / `set_value`。
 - **原生键鼠原语补齐**：`pc_core/pc_native.py` 扩展 `cg_click(..., hold_ms)`，新增 `cg_scroll`、`cg_drag`、`cg_key_event`（down/up 分离）与 `release_held_keys`（`atexit` 防卡键）。
 - **锁屏与用户活跃防撞**：`pc_core/pc_native.py` 新增 `session_locked`、`user_idle_seconds` 与 `wait_user_quiet` 守卫。
-- **移动端陪伴联动与意图修复**：同步 `pc_plugin/cep_screen_bridge.py` 屏幕桥接；新增 CEP v2 Action `pc_companion/dispatch_task` 支持手机端「与你」直接下发电脑操作指令并回传实时画面，同时复用与 QQ 侧共享的 `flow_kb` / `flow_run` 经验库（如打开微信后自动执行「进入微信」等流程），并在 `main.py` 热重载时强制 `importlib.reload` 子模块避免缓存；在 `pc_plugin/capability_hint.py` 补充 `dsh` / `DSH` / `链接` 意图关键词，修复调起 DSH 链接被误判为闲聊的问题。
+- **移动端陪伴联动与意图修复**：同步 `pc_plugin/cep_screen_bridge.py` 屏幕桥接；新增 CEP v2 Action `pc_companion/dispatch_task` 支持手机端「与你」直接下发电脑操作指令并回传实时画面，同时复用与 QQ 侧共享的 `flow_kb` / `flow_run` 经验库（如打开微信后自动执行「进入微信」等流程），并在 `main.py` 热重载时强制 `importlib.reload` 子模块避免缓存；新增 AX 按钮定位点击（自动点进微信等应用主界面）、宿主 LLM 人格自然口语回复（去机械模板）以及 `latest_frame` 强制实时重截屏刷新；在 `pc_plugin/capability_hint.py` 补充 `dsh` / `DSH` / `链接` 意图关键词，修复调起 DSH 链接被误判为闲聊的问题。
 - **测试覆盖**：新增 `tests/test_cua_enhancements.py` 与 `tests/test_cep_screen_bridge.py`，全套离线单测提升至 **747 passed**。
 
 ## v0.1.1 (2026-12-10)

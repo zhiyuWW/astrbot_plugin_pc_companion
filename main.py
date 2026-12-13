@@ -828,6 +828,16 @@ class PcCompanionStar(Star):  # type: ignore[misc,valid-type]
             self._bind_native_tools()
         except Exception:  # noqa: BLE001 - 兜底失败只记日志，不影响插件启动
             log.exception("[main] initialize 兜底绑定 llm_tool handler 失败")
+        try:
+            from pc_plugin.cep_screen_bridge import CepScreenBridge
+            if getattr(self, "_cep_screen_bridge", None) is None:
+                self._cep_screen_bridge = CepScreenBridge(context=self.context, pc_plugin=self._pc_plugin)
+            if self._pc_plugin is not None:
+                setattr(self._pc_plugin, "_cep_screen_bridge", self._cep_screen_bridge)
+            self._cep_screen_bridge.register()
+            self._cep_screen_bridge.start_sentinel()
+        except Exception:  # noqa: BLE001 - CEP 旁路失败绝不影响 CUA 主链
+            log.debug("[main] cep_screen_bridge initialize skipped", exc_info=True)
     async def terminate(self) -> None:
         """生命周期钩子：撤销临时提示的 TextPart 工厂 + 关闭端口 + 清理 PCControlPlugin 的子进程。"""
         try:  # T3'：临时提示是每轮注入的，无可还原状态；只撤销工厂引用（幂等）
@@ -835,6 +845,13 @@ class PcCompanionStar(Star):  # type: ignore[misc,valid-type]
             _voice_hint.set_part_factory(None)
         except Exception:  # noqa: BLE001 - 撤销失败不影响停用流程
             log.debug("[main] voice_hint 撤销跳过", exc_info=True)
+        try:
+            bridge = getattr(self, "_cep_screen_bridge", None)
+            if bridge is not None:
+                bridge.stop()
+                self._cep_screen_bridge = None
+        except Exception:  # noqa: BLE001
+            log.debug("[main] cep_screen_bridge stop skipped", exc_info=True)
         try:
             self.extension_api.companion_v2_native().close()
         except Exception:  # noqa: BLE001 - 停用流程绝不因清理失败而报错

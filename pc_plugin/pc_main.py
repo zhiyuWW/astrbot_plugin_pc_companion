@@ -3016,6 +3016,12 @@ Args:
             size = os.path.getsize(path)
         except OSError:
             size = 0
+        try:
+            bridge = getattr(self, "_cep_screen_bridge", None)
+            if bridge is not None:
+                bridge.on_shot_saved(path, app_name=str(target.get("app") or ""), action="正在查看电脑屏幕")
+        except Exception:
+            pass
         return {"pixel_w": pw, "pixel_h": ph, "logical_w": int(lw), "logical_h": int(lh),
                 "scale": pc_cua.compute_scale((pw, ph), (lw, lh)), "bytes": size,
                 "mode": plan.get("mode")}

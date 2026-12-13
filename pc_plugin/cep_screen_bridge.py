@@ -1,0 +1,465 @@
+"""Zero-token, strictly gated CEP v1/v2 live screen bridge for astrbot_plugin_pc_companion.
+
+Design invariants:
+1. ZERO LLM token overhead: frames are strictly a side-channel for the human user in
+   the iOS「与你」room. They are never appended to prompts, tool results, or chat history.
+2. STRICT double-gating:
+   - CUA must be actively running (she started invoking a pc_* tool);
+   - User must hold an active「与你」room lease (in_room=True, TTL 45s);
+   - Frame compression & frame_ready notifications run ONLY when viewer_open=True
+     (when the user hides/minimizes the widget, viewer_open=False -> immediate stop).
+3. Privacy & network safety:
+   - Single-slot in-memory JPEG buffer (max ~720px, q=48, ~20-45KB), never written to extra files;
+   - /events/ws carries ONLY tiny <200B metadata events (cua_state / frame_ready);
+   - Sensitive foreground apps (Keychain / 1Password / Passwords / etc.) are automatically
+     redacted before pixels leave the Mac.
+4. Fail-open: every hook is wrapped in try/except so CUA functionality is never affected.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import io
+import os
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from .log import get_logger
+
+log = get_logger(__name__)
+
+_CEP_NAMESPACE = "pc_companion"
+_PRIVATE_COMPANION_MAIN_MOD = "data.plugins.astrbot_plugin_private_companion.main"
+_PRIVATE_COMPANION_STAR = "astrbot_plugin_private_companion"
+
+_DEFAULT_LEASE_TTL_SECONDS = 45.0
+_FRAME_TTL_SECONDS = 30.0
+_CUA_IDLE_TIMEOUT_SECONDS = 25.0
+
+_DEFAULT_PRIVACY_BLACKLIST = (
+    "keychain access",
+    "钥匙串访问",
+    "1password",
+    "bitwarden",
+    "keepass",
+    "dashlane",
+    "lastpass",
+    "passwords",
+    "密码",
+    "system settings",
+    "系统设置",
+    "alipay",
+    "支付宝",
+)
+
+_TOOL_LABELS = {
+    "pc_screen": "正在查看电脑屏幕",
+    "pc_click": "正在点击操作",
+    "pc_double_click": "正在双击操作",
+    "pc_right_click": "正在右键操作",
+    "pc_type": "正在输入内容",
+    "pc_key": "正在执行快捷键",
+    "pc_scroll": "正在滚动页面",
+    "pc_drag": "正在拖拽操作",
+    "pc_open": "正在打开应用",
+    "pc_window": "正在切换窗口",
+    "pc_wait": "正在等待界面响应",
+    "pc_plan_run": "正在执行电脑任务",
+}
+
+
+def _human_action_label(tool_name: str, fallback: str = "正在操作电脑") -> str:
+    raw = str(tool_name or "").strip().lower()
+    if raw in _TOOL_LABELS:
+        return _TOOL_LABELS[raw]
+    for prefix, label in _TOOL_LABELS.items():
+        if raw.startswith(prefix):
+            return label
+    return fallback
+
+
+def _is_sensitive_app(app_name: str, extra_blacklist: tuple[str, ...] = ()) -> bool:
+    hay = str(app_name or "").strip().lower()
+    if not hay:
+        return False
+    for token in _DEFAULT_PRIVACY_BLACKLIST + extra_blacklist:
+        needle = str(token or "").strip().lower()
+        if needle and needle in hay:
+            return True
+    return False
+
+
+def _compress_jpeg_bytes(source_path: str, *, max_width: int = 720, quality: int = 48) -> tuple[bytes, int, int] | None:
+    if not source_path or not os.path.isfile(source_path):
+        return None
+    w_cap = max(320, min(int(max_width or 720), 1280))
+    q_cap = max(25, min(int(quality or 48), 75))
+    try:
+        from PIL import Image  # type: ignore
+
+        with Image.open(source_path) as img:
+            rgb = img.convert("RGB")
+            ow, oh = rgb.size
+            if ow > w_cap and ow > 0:
+                nh = max(1, int(round(oh * (w_cap / float(ow)))))
+                rgb = rgb.resize((w_cap, nh), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=q_cap, optimize=True)
+            data = buf.getvalue()
+            if data:
+                return data, rgb.size[0], rgb.size[1]
+    except Exception:
+        pass
+    try:
+        raw = Path(source_path).read_bytes()
+        if 0 < len(raw) <= 450 * 1024:
+            return raw, 0, 0
+    except OSError:
+        pass
+    return None
+
+
+class CepScreenBridge:
+    """Optional CEP v1/v2 side-channel live screen bridge for「与你」."""
+
+    def __init__(self, context: Any = None, pc_plugin: Any = None) -> None:
+        self._context = context
+        self._pc_plugin = pc_plugin
+        self._lock = threading.RLock()
+        self._active = True
+        self._api_ref: Any = None
+        self._action_tokens: list[str] = []
+        self._sentinel_task: asyncio.Task[None] | None = None
+
+        self._leases: dict[str, dict[str, Any]] = {}
+        self._cua_active: bool = False
+        self._cua_started_at: float = 0.0
+        self._cua_last_event_at: float = 0.0
+        self._active_tool: str = ""
+        self._active_action: str = ""
+        self._active_app: str = ""
+
+        self._frame_seq: int = 0
+        self._frame_sha1: str = ""
+        self._frame_jpeg: bytes = b""
+        self._frame_width: int = 0
+        self._frame_height: int = 0
+        self._frame_ts: float = 0.0
+        self._frame_app: str = ""
+        self._frame_action: str = ""
+        self._frame_privacy_masked: bool = False
+        self._frame_privacy_reason: str = ""
+
+    def set_pc_plugin(self, pc_plugin: Any) -> None:
+        self._pc_plugin = pc_plugin
+
+    def _discover_api(self) -> Any | None:
+        mod = sys.modules.get(_PRIVATE_COMPANION_MAIN_MOD)
+        if mod is not None:
+            getter = getattr(mod, "get_private_companion_api", None)
+            if callable(getter):
+                try:
+                    api = getter()
+                    if self._is_api_alive(api):
+                        return api
+                except Exception:
+                    pass
+        ctx = self._context
+        get_star = getattr(ctx, "get_registered_star", None) if ctx is not None else None
+        if callable(get_star):
+            try:
+                star_meta = get_star(_PRIVATE_COMPANION_STAR)
+                star_inst = getattr(star_meta, "star_cls", None) if star_meta is not None else None
+                api = getattr(star_inst, "extension_api", None)
+                if self._is_api_alive(api):
+                    return api
+            except Exception:
+                pass
+        return None
+
+    @staticmethod
+    def _is_api_alive(api: Any) -> bool:
+        if api is None:
+            return False
+        ctrl = getattr(api, "controller", None)
+        if ctrl is not None and getattr(ctrl, "_terminated", False):
+            return False
+        return True
+
+    def _is_bound_to_live_api(self, api: Any) -> bool:
+        if api is None or api is not self._api_ref or not self._action_tokens:
+            return False
+        list_actions = getattr(api, "list_mobile_actions", None)
+        if callable(list_actions):
+            try:
+                if not list_actions(_CEP_NAMESPACE):
+                    return False
+            except Exception:
+                return False
+        return True
+
+    def register(self) -> bool:
+        if not self._active:
+            return False
+        api = self._discover_api()
+        if api is None:
+            self._action_tokens.clear()
+            self._api_ref = None
+            return False
+        if self._is_bound_to_live_api(api):
+            return True
+        self._action_tokens.clear()
+        self._api_ref = api
+        reg = getattr(api, "register_mobile_action", None)
+        if not callable(reg):
+            return False
+        specs = [
+            ("viewer_lease", self.action_viewer_lease, "续期或关闭「与你」电脑实时画面查看租约", 10.0),
+            ("latest_frame", self.action_latest_frame, "拉取最新一帧已脱敏电脑操作画面", 10.0),
+        ]
+        for act_name, handler, desc, timeout_s in specs:
+            try:
+                tok = reg(
+                    _CEP_NAMESPACE,
+                    act_name,
+                    handler=handler,
+                    description=desc,
+                    timeout_seconds=timeout_s,
+                    is_active=lambda: self._active,
+                )
+                self._action_tokens.append(str(tok))
+            except Exception as exc:
+                log.debug("[cep_screen_bridge] register_mobile_action(%s) failed: %s", act_name, exc)
+        if self._action_tokens:
+            log.info("[cep_screen_bridge] Registered CEP mobile actions for %s (count=%d)", _CEP_NAMESPACE, len(self._action_tokens))
+        return bool(self._action_tokens)
+
+    def start_sentinel(self) -> None:
+        if self._sentinel_task is not None and not self._sentinel_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            self._sentinel_task = loop.create_task(self._sentinel_loop())
+        except RuntimeError:
+            pass
+
+    async def _sentinel_loop(self) -> None:
+        while self._active:
+            try:
+                self.register()
+                self._expire_idle_cua()
+            except Exception:
+                pass
+            await asyncio.sleep(5.0)
+
+    def stop(self) -> None:
+        self._active = False
+        if self._sentinel_task is not None and not self._sentinel_task.done():
+            self._sentinel_task.cancel()
+        api = self._api_ref
+        if api is not None:
+            unreg = getattr(api, "unregister_mobile_action", None)
+            if callable(unreg):
+                for tok in list(self._action_tokens):
+                    try:
+                        unreg(tok)
+                    except Exception:
+                        pass
+        self._action_tokens.clear()
+        self._api_ref = None
+        with self._lock:
+            self._leases.clear()
+            self._frame_jpeg = b""
+
+    def _prune_leases_locked(self, now: float) -> None:
+        expired = [uid for uid, info in self._leases.items() if float(info.get("expires_at", 0.0)) <= now]
+        for uid in expired:
+            self._leases.pop(uid, None)
+
+    def _active_room_users_locked(self, now: float) -> list[str]:
+        self._prune_leases_locked(now)
+        return [uid for uid, info in self._leases.items() if info.get("in_room")]
+
+    def _active_viewer_users_locked(self, now: float) -> list[str]:
+        self._prune_leases_locked(now)
+        return [uid for uid, info in self._leases.items() if info.get("in_room") and info.get("viewer_open")]
+
+    def _push_event(self, user_ids: list[str], event_type: str, data: dict[str, Any]) -> None:
+        if not user_ids:
+            return
+        api = self._api_ref or self._discover_api()
+        push = getattr(api, "push_mobile_event", None) if api is not None else None
+        if not callable(push):
+            return
+        for uid in user_ids:
+            try:
+                push(uid, _CEP_NAMESPACE, event_type, dict(data))
+            except Exception:
+                pass
+
+    def _expire_idle_cua(self) -> None:
+        now = time.time()
+        notify_users: list[str] = []
+        with self._lock:
+            if self._cua_active and (now - self._cua_last_event_at) >= _CUA_IDLE_TIMEOUT_SECONDS:
+                self._cua_active = False
+                self._active_action = ""
+                notify_users = self._active_room_users_locked(now)
+        if notify_users:
+            self._push_event(notify_users, "cua_state", {"active": False, "action": "", "app": self._active_app})
+
+    # ------------------------------------------------------------------ CUA Hooks (fail-open)
+
+    def on_tool_start(self, tool_name: str, app_name: str = "") -> None:
+        try:
+            now = time.time()
+            label = _human_action_label(tool_name)
+            with self._lock:
+                self._cua_active = True
+                if not self._cua_started_at:
+                    self._cua_started_at = now
+                self._cua_last_event_at = now
+                self._active_tool = str(tool_name or "")
+                self._active_action = label
+                if app_name:
+                    self._active_app = str(app_name)
+                room_users = self._active_room_users_locked(now)
+            if room_users:
+                self._push_event(room_users, "cua_state", {"active": True, "action": label, "app": self._active_app})
+        except Exception:
+            pass
+
+    def on_shot_saved(self, path: str, *, app_name: str = "", action: str = "") -> None:
+        try:
+            now = time.time()
+            with self._lock:
+                self._cua_active = True
+                self._cua_last_event_at = now
+                if app_name:
+                    self._active_app = str(app_name)
+                if action:
+                    self._active_action = str(action)
+                viewers = self._active_viewer_users_locked(now)
+                if not viewers:
+                    return
+                eff_app = self._active_app
+                eff_action = self._active_action or "正在查看电脑屏幕"
+
+            if _is_sensitive_app(eff_app):
+                with self._lock:
+                    self._frame_seq += 1
+                    self._frame_jpeg = b""
+                    self._frame_sha1 = ""
+                    self._frame_ts = now
+                    self._frame_app = eff_app
+                    self._frame_action = eff_action
+                    self._frame_privacy_masked = True
+                    self._frame_privacy_reason = "检测到隐私敏感窗口，已自动遮罩画面"
+                    seq = self._frame_seq
+                self._push_event(
+                    viewers,
+                    "frame_ready",
+                    {"seq": seq, "app": eff_app, "action": eff_action, "privacy_masked": True},
+                )
+                return
+
+            compressed = _compress_jpeg_bytes(path)
+            if compressed is None:
+                return
+            jpg_bytes, w, h = compressed
+            sha1 = hashlib.sha1(jpg_bytes).hexdigest()
+            with self._lock:
+                if sha1 == self._frame_sha1 and not self._frame_privacy_masked:
+                    return
+                self._frame_seq += 1
+                self._frame_sha1 = sha1
+                self._frame_jpeg = jpg_bytes
+                self._frame_width = w
+                self._frame_height = h
+                self._frame_ts = now
+                self._frame_app = eff_app
+                self._frame_action = eff_action
+                self._frame_privacy_masked = False
+                self._frame_privacy_reason = ""
+                seq = self._frame_seq
+            self._push_event(
+                viewers,
+                "frame_ready",
+                {"seq": seq, "app": eff_app, "action": eff_action, "privacy_masked": False, "bytes": len(jpg_bytes)},
+            )
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ CEP Mobile Actions
+
+    async def action_viewer_lease(self, payload: dict[str, Any], auth_ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+        uid = str((auth_ctx or {}).get("user_id") or payload.get("user_id") or "default").strip()
+        in_room = bool(payload.get("in_room", False))
+        viewer_open = bool(payload.get("viewer_open", False)) and in_room
+        ttl = max(15.0, min(float(payload.get("ttl_seconds", _DEFAULT_LEASE_TTL_SECONDS) or _DEFAULT_LEASE_TTL_SECONDS), 120.0))
+        now = time.time()
+        with self._lock:
+            if in_room:
+                self._leases[uid] = {"in_room": True, "viewer_open": viewer_open, "expires_at": now + ttl}
+            else:
+                self._leases.pop(uid, None)
+            active = self._cua_active and (now - self._cua_last_event_at) < _CUA_IDLE_TIMEOUT_SECONDS
+            return {
+                "ok": True,
+                "in_room": in_room,
+                "viewer_open": viewer_open,
+                "cua_active": active,
+                "action": self._active_action if active else "",
+                "app": self._active_app if active else "",
+                "frame_seq": self._frame_seq,
+            }
+
+    async def action_latest_frame(self, payload: dict[str, Any], auth_ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+        uid = str((auth_ctx or {}).get("user_id") or payload.get("user_id") or "default").strip()
+        now = time.time()
+        with self._lock:
+            self._prune_leases_locked(now)
+            lease = self._leases.get(uid)
+            if not lease or not lease.get("in_room") or not lease.get("viewer_open"):
+                return {"ok": True, "streaming": False, "has_frame": False, "privacy_masked": False}
+            fresh = (now - self._frame_ts) <= _FRAME_TTL_SECONDS if self._frame_ts > 0 else False
+            if self._frame_privacy_masked and fresh:
+                return {
+                    "ok": True,
+                    "streaming": True,
+                    "has_frame": False,
+                    "seq": self._frame_seq,
+                    "app": self._frame_app,
+                    "action": self._frame_action,
+                    "privacy_masked": True,
+                    "privacy_reason": self._frame_privacy_reason,
+                }
+            if not self._frame_jpeg or not fresh:
+                return {
+                    "ok": True,
+                    "streaming": True,
+                    "has_frame": False,
+                    "seq": self._frame_seq,
+                    "app": self._active_app,
+                    "action": self._active_action,
+                    "privacy_masked": False,
+                }
+            return {
+                "ok": True,
+                "streaming": True,
+                "has_frame": True,
+                "seq": self._frame_seq,
+                "width": self._frame_width,
+                "height": self._frame_height,
+                "app": self._frame_app,
+                "action": self._frame_action,
+                "privacy_masked": False,
+                "mime_type": "image/jpeg",
+                "image_base64": base64.b64encode(self._frame_jpeg).decode("ascii"),
+            }

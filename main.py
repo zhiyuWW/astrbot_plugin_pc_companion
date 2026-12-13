@@ -829,7 +829,10 @@ class PcCompanionStar(Star):  # type: ignore[misc,valid-type]
         except Exception:  # noqa: BLE001 - 兜底失败只记日志，不影响插件启动
             log.exception("[main] initialize 兜底绑定 llm_tool handler 失败")
         try:
-            from pc_plugin.cep_screen_bridge import CepScreenBridge
+            import importlib
+            import pc_plugin.cep_screen_bridge as _csb_mod
+            importlib.reload(_csb_mod)
+            CepScreenBridge = _csb_mod.CepScreenBridge
             if getattr(self, "_cep_screen_bridge", None) is None:
                 self._cep_screen_bridge = CepScreenBridge(context=self.context, pc_plugin=self._pc_plugin)
             if self._pc_plugin is not None:

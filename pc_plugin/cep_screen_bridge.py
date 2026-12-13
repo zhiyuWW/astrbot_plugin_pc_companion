@@ -222,6 +222,7 @@ class CepScreenBridge:
         specs = [
             ("viewer_lease", self.action_viewer_lease, "续期或关闭「与你」电脑实时画面查看租约", 10.0),
             ("latest_frame", self.action_latest_frame, "拉取最新一帧已脱敏电脑操作画面", 10.0),
+            ("dispatch_task", self.action_dispatch_task, "从手机端「与你」下发电脑操作指令并回传实时画面", 30.0),
         ]
         for act_name, handler, desc, timeout_s in specs:
             try:
@@ -463,3 +464,122 @@ class CepScreenBridge:
                 "mime_type": "image/jpeg",
                 "image_base64": base64.b64encode(self._frame_jpeg).decode("ascii"),
             }
+
+    async def _capture_and_push_screen(self, app_name: str = "", action: str = "正在查看电脑屏幕") -> None:
+        tmp_path = os.path.join(tempfile.gettempdir(), f"pc_cep_shot_{int(time.time() * 1000)}.jpg")
+        try:
+            if sys.platform == "darwin":
+                proc = await asyncio.create_subprocess_exec(
+                    "screencapture", "-x", "-t", "jpg", tmp_path,
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                )
+                await asyncio.wait_for(proc.wait(), timeout=6.0)
+                if os.path.isfile(tmp_path):
+                    self.on_shot_saved(tmp_path, app_name=app_name, action=action)
+        except Exception as exc:
+            log.debug("[cep_screen_bridge] capture failed: %s", exc)
+        finally:
+            try:
+                if os.path.isfile(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+
+    async def _run_shared_flow_experience(self, task: str, *, app_name: str = "") -> str:
+        """复用与 QQ 侧完全一致的 flow_kb / flow_run 共享经验库（如打开微信后自动点击「进入微信」）。"""
+        try:
+            from . import flow_kb, flow_run
+            if self._pc_plugin is not None:
+                flow_kb.attach(self._pc_plugin)
+                flow_run.bind_plugin(self._pc_plugin)
+            candidates: list[str] = []
+            matched = flow_kb.match_flow(task) or ""
+            if matched:
+                candidates.append(matched)
+            query_text = f"{app_name} {task}".strip() if app_name else task
+            for card in flow_kb.recall(query_text, k=3) or []:
+                k = str(card.get("key") or "").strip()
+                if k and k not in candidates:
+                    candidates.append(k)
+            # 针对常见应用补充默认入口流程键（例如微信登录后点「进入微信」）
+            if app_name.lower() in ("wechat", "微信") or "微信" in task:
+                for fallback_key in ("pc_flow:微信/进入微信", "pc_flow:微信"):
+                    if fallback_key not in candidates and flow_kb.get(fallback_key):
+                        candidates.append(fallback_key)
+            for key in candidates:
+                res = await asyncio.to_thread(flow_run.run, key, "", False, 2500)
+                if isinstance(res, dict) and res.get("ok"):
+                    label = key.split(":", 1)[-1]
+                    log.info("[cep_screen_bridge] shared flow_run succeeded: %s", key)
+                    return label
+        except Exception as exc:
+            log.debug("[cep_screen_bridge] shared flow_run skipped: %s", exc)
+        return ""
+
+    async def action_dispatch_task(self, payload: dict[str, Any], auth_ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+        uid = str((auth_ctx or {}).get("user_id") or payload.get("user_id") or "default").strip()
+        task = str(payload.get("task") or "").strip()
+        if not task:
+            return {"ok": False, "error": "任务指令不能为空"}
+
+        now = time.time()
+        with self._lock:
+            # 自动为用户开启查看租约，确保画面能立刻推回手机
+            self._leases[uid] = {"in_room": True, "viewer_open": True, "expires_at": now + _DEFAULT_LEASE_TTL_SECONDS}
+        self.on_tool_start("pc_plan_run", app_name="")
+
+        async def _run() -> str:
+            import re
+            low = task.lower()
+            # 1) 网址直开
+            url_m = re.search(r"https?://\S+", task)
+            if url_m and sys.platform == "darwin":
+                url = url_m.group(0)
+                p = await asyncio.create_subprocess_exec("open", url)
+                await asyncio.wait_for(p.wait(), timeout=8.0)
+                await asyncio.sleep(1.2)
+                await self._capture_and_push_screen(app_name="浏览器", action=f"已打开网页")
+                return f"已在电脑上打开链接：{url}"
+
+            # 2) 常见应用打开映射（macOS）
+            app_aliases = [
+                (("浏览器", "chrome", "谷歌浏览器"), ["Google Chrome", "Safari", "Arc", "Microsoft Edge"]),
+                (("safari",), ["Safari"]),
+                (("微信", "wechat"), ["WeChat"]),
+                (("音乐", "网易云", "qq音乐", "music"), ["Music", "NeteaseMusic", "QQMusic"]),
+                (("终端", "terminal", "命令行"), ["Terminal"]),
+                (("备忘录", "notes"), ["Notes"]),
+                (("访达", "finder"), ["Finder"]),
+                (("vscode", "vs code", "代码编辑器"), ["Visual Studio Code"]),
+                (("qq",), ["QQ"]),
+            ]
+            if any(k in low for k in ("打开", "启动", "开一下", "切到", "open")):
+                for keys, candidates in app_aliases:
+                    if any(k in low for k in keys):
+                        for app_name in candidates:
+                            p = await asyncio.create_subprocess_exec(
+                                "open", "-a", app_name,
+                                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                            )
+                            rc = await asyncio.wait_for(p.wait(), timeout=8.0)
+                            if rc == 0:
+                                await asyncio.sleep(1.2)
+                                flow_note = await self._run_shared_flow_experience(task, app_name=app_name)
+                                await self._capture_and_push_screen(app_name=app_name, action=f"已打开 {app_name}")
+                                if flow_note:
+                                    return f"已在电脑上为你打开 {app_name}，并按共享经验完成了「{flow_note}」"
+                                return f"已在电脑上为你打开 {app_name}"
+            # 3) 直接匹配并执行与 QQ 共享的 flow_kb / flow_run 经验
+            flow_note = await self._run_shared_flow_experience(task, app_name="")
+            if flow_note:
+                await self._capture_and_push_screen(app_name="", action=f"已执行 {flow_note}")
+                return f"已按共享经验在电脑上完成「{flow_note}」"
+            # 4) 兜底截屏反馈当前桌面状态
+            await self._capture_and_push_screen(app_name="", action="已查看当前电脑屏幕")
+            return f"已收到电脑指令「{task}」，已刷新电脑实时画面"
+
+        try:
+            summary = await _run()
+            return {"ok": True, "summary": summary, "cua_active": True}
+        except Exception as exc:
+            return {"ok": False, "error": f"执行失败：{exc}"}

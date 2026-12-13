@@ -2,7 +2,7 @@
 
 <div align="center">
   <p><strong><code>astrbot_plugin_pc_companion</code> · 让你的 AI 真正长出“眼睛和双手”——低延迟看屏、原生键鼠操控、可复用流程记忆与四层安全护栏</strong></p>
-  <p>AstrBot ≥ 4.29.0 · macOS (推荐 14+) · Python 3.10+ · v0.1.1 · MIT</p>
+  <p>AstrBot ≥ 4.29.0 · macOS (推荐 14+) · Python 3.10+ · v0.1.2 · MIT</p>
 </div>
 
 **在微信 / QQ 私聊里直接指挥你的 Mac 干活。**
@@ -32,8 +32,10 @@
 ## 核心亮点
 
 ### 1. 原生级低延迟通道（ScreenCaptureKit + CoreGraphics）
-- **抓屏**：macOS 14+ 自动懒编译启用 [sck_helper.swift](pc_core/sck_helper.swift)，常驻管道按需截取区域或全屏；非 macOS、无权限或异常时无缝回退 `/usr/sbin/screencapture`。
-- **输入**：`CGEvent` 原生鼠标/键盘直注（[pc_native.py](pc_core/pc_native.py)），支持中文剪贴板安全输入（自动保存并恢复原剪贴板）与 `cmd+c/v/w`、功能键等标准组合键。
+- **窗口级/区域抓屏**：macOS 14+ 自动懒编译启用 [sck_helper.swift](pc_core/sck_helper.swift)，常驻管道支持全屏、区域及 **`SCWindow` 窗口级抓屏**（后台或被遮挡窗口也能精准截出干净画面）；非 macOS、无权限或异常时无缝回退 `/usr/sbin/screencapture`。
+- **完整键鼠原语**：`CGEvent` 原生直注（[pc_native.py](pc_core/pc_native.py)），覆盖单/双/右击与长按（`hold_ms`）、滚轮（`cg_scroll`）、拖拽（`cg_drag`）、按键按下/释放分离（`cg_key_event` + 进程退出自动防卡键），以及中文剪贴板安全粘贴。
+- **后台无打扰与 AX 增量 Diff**：[pc_ax.py](pc_core/pc_ax.py) 支持按应用缓存上一帧控件树并输出增量 diff（`added/changed/removed/unchanged`），并提供后台 AX `invoke` / `set_value` 原语，减少焦点抢占与 Token 消耗。
+- **锁屏与用户活跃防撞**：内置 `session_locked()` 锁屏检测与 `wait_user_quiet()` 用户键鼠活跃静默守卫，锁屏或用户正在操作时自动避让，避免误触与抢键鼠。
 - **后台 QoS 隔离**：截图与控件树解析走低优先级 QoS，不抢前台应用响应。
 
 ### 2. 「先读树、再批处理、带自验」的省 Token 闭环
@@ -138,7 +140,7 @@ pip install -r astrbot_plugin_pc_companion/requirements.txt
 本仓库内置完整离线单元测试与 macOS 本地可复现动态基准脚本：
 
 ```bash
-# 1. 运行全套离线单元测试（737 passed）
+# 1. 运行全套离线单元测试（747 passed）
 python3 -m pytest -q
 
 # 2. 运行本地经验召回与跨应用防迁移基准（纯临时 SQLite，无网络/无模型调用）

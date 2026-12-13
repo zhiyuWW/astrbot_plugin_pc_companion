@@ -1,5 +1,15 @@
 # 更新日志（CHANGELOG）
 
+## v0.1.2 (2026-12-14)
+
+### 能力增强
+- **SCK 窗口级抓屏**：`pc_core/sck_helper.swift` 与 `pc_core/sck_capture.py` 新增 `SCWindow` 窗口级抓屏（`capture_window`），`pc_cua.capture(..., window_id=...)` 可直接抓取后台或被遮挡窗口，失败自动回退原有路径。
+- **AX 增量 Diff 与后台无打扰原语**：`pc_core/pc_ax.py` 新增 `diff_elements` / `snapshot_diff` 增量对比及后台 `invoke` / `set_value`。
+- **原生键鼠原语补齐**：`pc_core/pc_native.py` 扩展 `cg_click(..., hold_ms)`，新增 `cg_scroll`、`cg_drag`、`cg_key_event`（down/up 分离）与 `release_held_keys`（`atexit` 防卡键）。
+- **锁屏与用户活跃防撞**：`pc_core/pc_native.py` 新增 `session_locked`、`user_idle_seconds` 与 `wait_user_quiet` 守卫。
+- **移动端陪伴联动与意图修复**：同步 `pc_plugin/cep_screen_bridge.py` 屏幕桥接；在 `pc_plugin/capability_hint.py` 补充 `dsh` / `DSH` / `链接` 意图关键词，修复调起 DSH 链接被误判为闲聊的问题。
+- **测试覆盖**：新增 `tests/test_cua_enhancements.py` 与 `tests/test_cep_screen_bridge.py`，全套离线单测提升至 **747 passed**。
+
 ## v0.1.1 (2026-12-10)
 
 首个公开版本：将电脑操作（CUA）能力独立封装为低延迟、可离线测试的 AstrBot 插件。

@@ -34,7 +34,7 @@ log = get_logger(__name__)
 #: PC 轮语音压制钩子的宿主优先级（必须晚于陪伴的 -1000000/-1000001；见 voice_hint 注释）
 _VOICE_SUPPRESS_PRIORITY = voice_hint.VOICE_SUPPRESS_PRIORITY
 PLUGIN_NAME = "astrbot_plugin_pc_companion"
-PLUGIN_VERSION = "0.1.1"
+PLUGIN_VERSION = "0.1.2"
 try:  # 宿主边界：只有本文件 import AstrBot
     from astrbot.api.star import Context, Star, register  # type: ignore
     HOST_AVAILABLE = True

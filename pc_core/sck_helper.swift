@@ -1,10 +1,23 @@
 // Production ScreenCaptureKit single-frame helper (macOS 14+).
+// Supports display/region capture (`x y w h path`) and window capture (`win <window_id> <path>`).
 import Foundation
 import ScreenCaptureKit
 import ImageIO
 import CoreGraphics
 
 @main struct SCKCaptureHelper {
+    static func writePNG(_ frame: CGImage, to path: String) -> String {
+        let url = URL(fileURLWithPath: path) as CFURL
+        guard let dest = CGImageDestinationCreateWithURL(url, "public.png" as CFString, 1, nil) else {
+            return "err dest_create"
+        }
+        CGImageDestinationAddImage(dest, frame, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            return "err dest_finalize"
+        }
+        return "ok \(frame.width) \(frame.height)"
+    }
+
     static func main() async {
         guard #available(macOS 14.0, *) else { exit(2) }
         do {
@@ -12,8 +25,35 @@ import CoreGraphics
             guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
                 exit(3)
             }
-            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let displayFilter = SCContentFilter(display: display, excludingWindows: [])
             while let line = readLine() {
+                if line.hasPrefix("win ") {
+                    let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+                    guard parts.count == 3, let wid = UInt32(parts[1]), wid > 0 else {
+                        print("err bad_win_args"); fflush(stdout)
+                        continue
+                    }
+                    let path = String(parts[2])
+                    do {
+                        let cur = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                        guard let target = cur.windows.first(where: { $0.windowID == wid }) else {
+                            print("err window_not_found"); fflush(stdout)
+                            continue
+                        }
+                        let wFilter = SCContentFilter(desktopIndependentWindow: target)
+                        let wCfg = SCStreamConfiguration()
+                        wCfg.showsCursor = false
+                        let fw = max(1, Int(target.frame.width.rounded()))
+                        let fh = max(1, Int(target.frame.height.rounded()))
+                        wCfg.width = fw
+                        wCfg.height = fh
+                        let frame = try await SCScreenshotManager.captureImage(contentFilter: wFilter, configuration: wCfg)
+                        print(writePNG(frame, to: path)); fflush(stdout)
+                    } catch {
+                        print("err win_capture_failed"); fflush(stdout)
+                    }
+                    continue
+                }
                 let parts = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: false)
                 guard parts.count == 5,
                       let x = Int(parts[0]), let y = Int(parts[1]),
@@ -37,18 +77,8 @@ import CoreGraphics
                     config.height = display.height
                 }
                 do {
-                    let frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                    let url = URL(fileURLWithPath: path) as CFURL
-                    guard let dest = CGImageDestinationCreateWithURL(url, "public.png" as CFString, 1, nil) else {
-                        print("err dest_create"); fflush(stdout)
-                        continue
-                    }
-                    CGImageDestinationAddImage(dest, frame, nil)
-                    guard CGImageDestinationFinalize(dest) else {
-                        print("err dest_finalize"); fflush(stdout)
-                        continue
-                    }
-                    print("ok \(frame.width) \(frame.height)"); fflush(stdout)
+                    let frame = try await SCScreenshotManager.captureImage(contentFilter: displayFilter, configuration: config)
+                    print(writePNG(frame, to: path)); fflush(stdout)
                 } catch {
                     print("err capture_failed"); fflush(stdout)
                 }

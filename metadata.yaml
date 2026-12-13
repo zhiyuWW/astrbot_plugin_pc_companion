@@ -1,7 +1,7 @@
 name: astrbot_plugin_pc_companion
 display_name: 我来帮你实现AGI
 desc: 电脑操作（CUA）能力独立插件：让模型直接看屏、点击、输入并执行电脑任务，并与陪伴、记忆插件联动。
-version: 0.1.1
+version: 0.1.2
 author: zhiyuWW
 repo: "https://github.com/zhiyuWW/astrbot_plugin_pc_companion"
 astrbot_version: ">=4.29.0"

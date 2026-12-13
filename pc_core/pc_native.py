@@ -160,6 +160,22 @@ def _load() -> bool:
             cg.CGPreflightScreenCaptureAccess.argtypes = []
         except AttributeError:
             pass
+        try:  # 锁屏检测 / 用户静默检测 / 滚轮事件（缺失时按降级处理）
+            cg.CGSessionCopyCurrentDictionary.restype = ctypes.c_void_p
+            cg.CGSessionCopyCurrentDictionary.argtypes = []
+            as_.CGEventSourceSecondsSinceLastEventType.restype = ctypes.c_double
+            as_.CGEventSourceSecondsSinceLastEventType.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+            as_.CGEventCreateScrollWheelEvent.restype = ctypes.c_void_p
+            as_.CGEventCreateScrollWheelEvent.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32]
+            cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+            cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+            cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+            cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            cf.CFBooleanGetValue.restype = ctypes.c_bool
+            cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
+        except AttributeError:
+            pass
         cf.CFRelease.restype = None
         cf.CFRelease.argtypes = [ctypes.c_void_p]
         cf.CFDataGetLength.restype = ctypes.c_long
@@ -329,8 +345,77 @@ def event_post_move(x, y):
         return True, ""
     except Exception as exc:  # noqa: BLE001
         return False, repr(exc)[:160]
-def cg_click(x, y, button="left", clicks=1):
-    """原生鼠标点击（down+up，<0.05ms）：返回 (ok, err)。
+_HELD_KEYS = set()
+
+
+def _release_held_keys_atexit():
+    try:
+        release_held_keys()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+import atexit as _atexit
+_atexit.register(_release_held_keys_atexit)
+
+
+def session_locked():
+    """检测 macOS 当前桌面会话是否锁屏；非 macOS 或无法读取返回 None。"""
+    if not _load():
+        return None
+    try:
+        d = _CG.CGSessionCopyCurrentDictionary()
+        if not d:
+            return None
+        try:
+            key = _CF.CFStringCreateWithCString(None, b"CGSSessionScreenIsLocked", 0x08000100)
+            if not key:
+                return None
+            try:
+                val = _CF.CFDictionaryGetValue(d, key)
+                return bool(_CF.CFBooleanGetValue(val)) if val else False
+            finally:
+                _release(key)
+        finally:
+            _release(d)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def user_idle_seconds():
+    """距离用户最近一次物理键鼠输入的秒数（HIDSystemState）；不可用返回 None。"""
+    if not _load():
+        return None
+    try:
+        sec = float(_AS.CGEventSourceSecondsSinceLastEventType(1, 0xFFFFFFFF))
+        return sec if sec >= 0.0 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def wait_user_quiet(quiet_ms=500, budget_ms=1000):
+    """前台系统输入前守卫：锁屏返回 SESSION_LOCKED；用户活跃时等待安静或返回 USER_ACTIVE。"""
+    if session_locked() is True:
+        return False, "SESSION_LOCKED"
+    quiet_sec = max(0.0, float(quiet_ms) / 1000.0)
+    if quiet_sec <= 0.0:
+        return True, ""
+    idle = user_idle_seconds()
+    if idle is None or idle >= quiet_sec:
+        return True, ""
+    deadline = time.perf_counter() + max(0.0, float(budget_ms) / 1000.0)
+    while time.perf_counter() < deadline:
+        time.sleep(0.05)
+        if session_locked() is True:
+            return False, "SESSION_LOCKED"
+        idle = user_idle_seconds()
+        if idle is None or idle >= quiet_sec:
+            return True, ""
+    return False, "USER_ACTIVE"
+
+
+def cg_click(x, y, button="left", clicks=1, hold_ms=0):
+    """原生鼠标点击（down+up，<0.05ms；支持 hold_ms 长按）：返回 (ok, err)。
     未授权 → (False, "need_permission")（CGEventPost 会被系统静默丢弃，不能假装成功）。
     """
     try:
@@ -354,6 +439,7 @@ def cg_click(x, y, button="left", clicks=1):
         if mv:
             _post(mv)
             _release(mv)
+        hold = max(0.0, min(5000.0, float(hold_ms or 0))) / 1000.0
         down_type, up_type = _MOUSE[btn]
         for i in range(n):
             for ev_type in (down_type, up_type):
@@ -369,9 +455,136 @@ def cg_click(x, y, button="left", clicks=1):
                         return False, "post-failed"
                 finally:
                     _release(ev)
+                if ev_type == down_type and hold > 0.0:
+                    time.sleep(hold)
         return True, ""
     except Exception as exc:  # noqa: BLE001
         return False, repr(exc)[:160]
+def cg_scroll(x, y, delta_y=0, delta_x=0):
+    """原生滚轮（按行滚动，正值向上/向左）：返回 (ok, err)。"""
+    try:
+        if not _load():
+            return False, "unavailable:" + _LOAD_ERR
+        if not ax_trusted():
+            return False, "need_permission"
+        dy = max(-20, min(20, int(delta_y or 0)))
+        dx = max(-20, min(20, int(delta_x or 0)))
+        if dy == 0 and dx == 0:
+            return False, "zero-scroll"
+        warp(float(x), float(y))
+        ev = _AS.CGEventCreateScrollWheelEvent(None, 1, 2, dy, dx)
+        if not ev:
+            return False, "create-event-failed"
+        try:
+            if not _post(ev):
+                return False, "post-failed"
+        finally:
+            _release(ev)
+        return True, ""
+    except Exception as exc:  # noqa: BLE001
+        return False, repr(exc)[:160]
+
+
+def cg_drag(x1, y1, x2, y2, button="left", steps=10, duration_ms=120):
+    """原生鼠标拖拽（down -> 线性插值 dragged -> up，异常必释放）：返回 (ok, err)。"""
+    try:
+        if not _load():
+            return False, "unavailable:" + _LOAD_ERR
+        if not ax_trusted():
+            return False, "need_permission"
+        btn = str(button or "left").strip().lower()
+        if btn not in _MOUSE:
+            return False, "bad-button:" + btn[:16]
+        fx1, fy1, fx2, fy2 = float(x1), float(y1), float(x2), float(y2)
+        n = max(1, min(60, int(steps or 10)))
+        dt = max(0.0, min(2000.0, float(duration_ms or 0))) / 1000.0 / n
+        down_type, up_type = _MOUSE[btn]
+        drag_type = 6 if btn == "left" else 7
+        warp(fx1, fy1)
+        ev_down = _AS.CGEventCreateMouseEvent(None, down_type, CGPoint(fx1, fy1), 0)
+        if not ev_down:
+            return False, "create-event-failed"
+        try:
+            if not _post(ev_down):
+                return False, "post-failed"
+        finally:
+            _release(ev_down)
+        try:
+            for i in range(1, n + 1):
+                t = i / float(n)
+                px = fx1 + (fx2 - fx1) * t
+                py = fy1 + (fy2 - fy1) * t
+                ev_drag = _AS.CGEventCreateMouseEvent(None, drag_type, CGPoint(px, py), 0)
+                if ev_drag:
+                    try:
+                        _post(ev_drag)
+                    finally:
+                        _release(ev_drag)
+                if dt > 0.0:
+                    time.sleep(dt)
+        finally:
+            ev_up = _AS.CGEventCreateMouseEvent(None, up_type, CGPoint(fx2, fy2), 0)
+            if ev_up:
+                try:
+                    _post(ev_up)
+                finally:
+                    _release(ev_up)
+        return True, ""
+    except Exception as exc:  # noqa: BLE001
+        return False, repr(exc)[:160]
+
+
+def cg_key_event(key, direction="down"):
+    """单键按下或释放（direction='down'|'up'），用于动作游戏持续按键；自动登记以防卡键。"""
+    try:
+        if not _load():
+            return False, "unavailable:" + _LOAD_ERR
+        if not ax_trusted():
+            return False, "need_permission"
+        d = str(direction or "").strip().lower()
+        if d not in ("down", "up"):
+            return False, "bad-direction:" + d[:16]
+        kc, flags, err = parse_combo(key)
+        if kc is None:
+            return False, "bad-key:" + str(err or "")[:60]
+        is_down = (d == "down")
+        ev = _AS.CGEventCreateKeyboardEvent(None, kc, is_down)
+        if not ev:
+            return False, "create-event-failed"
+        try:
+            if flags:
+                _AS.CGEventSetFlags(ev, ctypes.c_uint64(flags))
+            if not _post(ev):
+                return False, "post-failed"
+        finally:
+            _release(ev)
+        if is_down:
+            _HELD_KEYS.add(kc)
+        else:
+            _HELD_KEYS.discard(kc)
+        return True, ""
+    except Exception as exc:  # noqa: BLE001
+        return False, repr(exc)[:160]
+
+
+def release_held_keys():
+    """释放所有通过 cg_key_event 按住未抬起的键，返回释放数量。"""
+    if not _HELD_KEYS or not _load():
+        _HELD_KEYS.clear()
+        return 0
+    released = 0
+    for kc in list(_HELD_KEYS):
+        ev = _AS.CGEventCreateKeyboardEvent(None, kc, False)
+        if ev:
+            try:
+                _post(ev)
+                released += 1
+            finally:
+                _release(ev)
+        _HELD_KEYS.discard(kc)
+    return released
+
+
 def cg_key(combo):
     """发送按键组合（如 "cmd+a" / "enter"）：返回 (ok, err)。未授权返回 need_permission。"""
     try:

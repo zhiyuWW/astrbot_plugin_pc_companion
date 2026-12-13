@@ -236,7 +236,7 @@ def screen_size_logical(timeout=SYSTEM_TIMEOUT):
     return parse_bounds(out)
 
 
-def capture(path, region=None, timeout=SYSTEM_TIMEOUT):
+def capture(path, region=None, timeout=SYSTEM_TIMEOUT, window_id=None):
     """截主屏到 path（PNG），返回像素/逻辑尺寸、scale、字节数；失败带 error。
 
     region: 逻辑点 (x, y, w, h) 或 "x,y,w,h"，对应 screencapture -R。
@@ -252,7 +252,11 @@ def capture(path, region=None, timeout=SYSTEM_TIMEOUT):
     pw = ph = 0
     try:
         from . import sck_capture
-        sck_res = sck_capture.capture_region(path, reg, timeout=min(float(timeout or 5.0), 5.0))
+        sck_to = min(float(timeout or 5.0), 5.0)
+        if window_id and not reg:
+            sck_res = sck_capture.capture_window(path, window_id, timeout=sck_to)
+        else:
+            sck_res = sck_capture.capture_region(path, reg, timeout=sck_to)
         if sck_res is not None:
             pw, ph = sck_res
     except Exception:

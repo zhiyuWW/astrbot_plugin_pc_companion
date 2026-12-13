@@ -245,6 +245,71 @@ def type_text(ref, text):
             .get("verification_scope") or ""}
 
 
+_LAST_ELEMENTS = {}
+
+
+def _elem_key(el):
+    return (
+        str(el.get("ref") or ""),
+        str(el.get("role") or ""),
+        str(el.get("name") or ""),
+    )
+
+
+def diff_elements(prev_elements, curr_elements):
+    """计算两帧 AX 控件列表的增量 diff（added/changed/removed/unchanged），省 Token。"""
+    prev_map = {str(e.get("ref") or i): e for i, e in enumerate(prev_elements or [])}
+    curr_map = {str(e.get("ref") or i): e for i, e in enumerate(curr_elements or [])}
+    added, changed, removed = [], [], []
+    unchanged = 0
+    for k, cur in curr_map.items():
+        old = prev_map.get(k)
+        if old is None:
+            added.append(cur)
+        elif (old.get("role"), old.get("name"), old.get("value"), old.get("states")) != (
+            cur.get("role"), cur.get("name"), cur.get("value"), cur.get("states")
+        ):
+            changed.append(cur)
+        else:
+            unchanged += 1
+    for k, old in prev_map.items():
+        if k not in curr_map:
+            removed.append({"ref": old.get("ref"), "role": old.get("role"), "name": old.get("name")})
+    return {"added": added, "changed": changed, "removed": removed, "unchanged": unchanged}
+
+
+def snapshot_diff(app="", window_id="", interactive_only=True, max_depth=DEFAULT_DEPTH,
+                  timeout=TIMEOUT, root="", background=False):
+    """抓取 AX 快照并与同 app 上一帧计算增量 diff；首帧返回全量，后续帧附带 diff 字段。"""
+    res = snapshot(app=app, window_id=window_id, interactive_only=interactive_only,
+                   max_depth=max_depth, timeout=timeout, root=root, background=background)
+    if not res.get("ok"):
+        return res
+    key = str(res.get("app") or app or "_front")
+    curr = list(res.get("elements") or [])
+    prev = _LAST_ELEMENTS.get(key)
+    _LAST_ELEMENTS[key] = curr
+    if prev is not None:
+        res["diff"] = diff_elements(prev, curr)
+    return res
+
+
+def invoke(ref):
+    """后台 AX 默认动作（Level 4 无打扰，不抢焦点/不移动鼠标）。"""
+    ref = str(ref or "").strip()
+    if not ref.startswith("@"):
+        return {"ok": False, "code": "BAD_REF", "msg": "ref 形如 @sxxx:e2，从 snapshot 取"}
+    return _act(["press", ref])
+
+
+def set_value(ref, value):
+    """后台 AX 直接写值（Level 4 无打扰，不抢焦点/不移动鼠标）。"""
+    ref = str(ref or "").strip()
+    if not ref.startswith("@"):
+        return {"ok": False, "code": "BAD_REF", "msg": "ref 形如 @sxxx:e2，从 snapshot 取"}
+    return _act(["set-value", ref, str(value if value is not None else "")])
+
+
 def focus(ref):
     return _act(["focus", str(ref or "").strip()])
 

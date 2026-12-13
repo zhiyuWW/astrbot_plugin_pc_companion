@@ -73,12 +73,7 @@ def _ensure_proc():
         return None
 
 
-def capture_region(path, region=None, timeout=5.0):
-    """Capture main display or region to PNG path via SCK. Returns (pw, ph) or None to fallback."""
-    if sys.platform != "darwin" or os.environ.get("PC_DISABLE_SCK") == "1":
-        return None
-    x, y, w, h = region if region else (0, 0, 0, 0)
-    cmd = f"{int(x)} {int(y)} {int(w)} {int(h)} {path}\n"
+def _send_cmd(cmd, path, timeout=5.0):
     with _LOCK:
         proc = _ensure_proc()
         if proc is None or proc.stdin is None or proc.stdout is None:
@@ -103,3 +98,24 @@ def capture_region(path, region=None, timeout=5.0):
         except Exception:
             _stop_proc()
     return None
+
+
+def capture_region(path, region=None, timeout=5.0):
+    """Capture main display or region to PNG path via SCK. Returns (pw, ph) or None to fallback."""
+    if sys.platform != "darwin" or os.environ.get("PC_DISABLE_SCK") == "1":
+        return None
+    x, y, w, h = region if region else (0, 0, 0, 0)
+    return _send_cmd(f"{int(x)} {int(y)} {int(w)} {int(h)} {path}\n", path, timeout=timeout)
+
+
+def capture_window(path, window_id, timeout=5.0):
+    """Capture a specific macOS window (even if occluded/background) via SCK. Returns (pw, ph) or None."""
+    if sys.platform != "darwin" or os.environ.get("PC_DISABLE_SCK") == "1":
+        return None
+    try:
+        wid = int(window_id)
+    except (TypeError, ValueError):
+        return None
+    if wid <= 0:
+        return None
+    return _send_cmd(f"win {wid} {path}\n", path, timeout=timeout)

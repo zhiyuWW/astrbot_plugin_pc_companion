@@ -19,6 +19,8 @@ import json
 import re
 import time
 
+from pc_core.pc_native import fallback_block
+
 KEY_PREFIX = "pc_flow:"
 MAX_STEPS = 6
 BUDGET_MIN = 100
@@ -284,7 +286,12 @@ def _wait_until(step, expect_name, deps, deadline, region, base=None):
     """
     polls, ax_hits, changed = 0, 0, False
     why = ""
+    stop_reason = deps.get("stop_reason", lambda: "")
+    next_ax = time.perf_counter() + (AX_POLL_EVERY - 1) * POLL_S
     while True:
+        why = stop_reason()
+        if why:
+            break
         now = time.perf_counter()
         if now >= deadline:
             why = "deadline"
@@ -292,17 +299,29 @@ def _wait_until(step, expect_name, deps, deadline, region, base=None):
         polls += 1
         if region and base is not None:
             hv = deps["hash"](*region)
+            if time.perf_counter() >= deadline or stop_reason():
+                why = stop_reason() or "deadline"
+                break
             if hv is not None and hv != base:
                 changed = True
                 why = "changed"
                 break
-        if expect_name and polls % AX_POLL_EVERY == 0:
+        if expect_name and time.perf_counter() >= next_ax:
             res = deps["find"](expect_name)
+            next_ax = time.perf_counter() + AX_POLL_EVERY * POLL_S
+            if time.perf_counter() >= deadline or stop_reason():
+                why = stop_reason() or "deadline"
+                break
             if int((res or {}).get("total") or 0) >= 1:
                 ax_hits += 1
                 why = "ax_predicate"
                 break
-        time.sleep(POLL_S)
+        # 活跃期快速采样，静止时逐级退避；不跨过下一次 AX 检查和总预算。
+        wake = min(deadline, next_ax) if expect_name else deadline
+        # 从采样开始计时，扣除读图耗时。为 20ms 短时变化留出调度余量。
+        cadence = POLL_S if polls < 4 else .019
+        delay = max(0., now + cadence - time.perf_counter())
+        time.sleep(max(0., min(delay, wake - time.perf_counter())))
     return bool(changed or ax_hits), {"changed": bool(changed),
                                      "ax_predicate": bool(ax_hits),
                                      "polls": polls, "why": why,
@@ -313,10 +332,17 @@ def _do_action(step, deps):
     """执行一步注入；返回 (ok, engine, inject_ms, err, target_ref)。原生优先、失败回老路。"""
     target = step.get("target") or {}
     ref = str(target.get("ref") or "")
+    stop_reason = deps.get("stop_reason", lambda: "")
+    if reason := stop_reason():
+        return False, "blocked", 0., reason, ref
     if step.get("action") == "key":
         ok, err, ms = deps["key"](step.get("combo") or "")
         if ok:
             return True, "native", ms, "", ref
+        if reason := fallback_block(err):
+            return False, "native", ms, reason, ref
+        if reason := stop_reason():
+            return False, "blocked", ms, reason, ref
         fok, ferr = deps["key_fallback"](step.get("combo") or "")
         return bool(fok), "osascript", 0.0, "" if fok else (err or ferr), ref
     if step.get("action") == "type":
@@ -328,8 +354,12 @@ def _do_action(step, deps):
         if ok:
             return True, "native", ms, "", ref
         nerr = str(err or "")
+        if reason := fallback_block(nerr):
+            return False, "native", ms, reason, ref
     else:
         nerr = "no_bounds"
+    if reason := stop_reason():
+        return False, "blocked", 0., reason, ref
     res = deps["ax_click"](ref, "left", 1)
     return bool((res or {}).get("ok")), "ax", 0.0, \
         "" if (res or {}).get("ok") else (nerr or str((res or {}).get("msg") or "")), ref

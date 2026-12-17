@@ -261,7 +261,10 @@ async def evaluate(text, *, app="", scope="", round_key="") -> dict:
     _STATS["ok"] += 1
     _cache_put(("eval", state), parsed)
     try:  # T4：只记录，供 voice_hint 读取；不新增任何远端调用
-        _LAST_VOICE.update({"value": parsed.get("voice"), "ts": time.time()})
+        # 仅当 operate is True（确实需要操作电脑）时才采信 voice 判定；
+        # 非 PC 操作轮（operate=False/None）置 None，避免普通闲聊误压制陪伴语音及 120s 跨轮连坐。
+        voice_val = parsed.get("voice") if parsed.get("operate") is True else None
+        _LAST_VOICE.update({"value": voice_val, "ts": time.time()})
     except Exception:  # noqa: BLE001
         pass
     if _LOG is not None:

@@ -95,6 +95,7 @@ class _Harness:
             mock.patch.object(pc_main.pc_native, "click_probe_end",
                               lambda *_a: self.probe_end),
             mock.patch.object(pc_main.pc_native, "hash_backend", lambda: "sha256"),
+            mock.patch.object(pc_main.pc_native, "input_block_reason", return_value=""),
             mock.patch.object(pc_main.pc_native, "ax_trusted", lambda: False),
             mock.patch.object(pc_main, "_ax_elements_cached",
                               lambda plugin, app: list(self.elements)),
@@ -182,6 +183,58 @@ class BatchStepWitnessTest(unittest.TestCase):
 
 
 class ClickWitnessIntegrationTest(unittest.TestCase):
+    def test_late_update_refreshes_unchanged_tree_once(self):
+        h = _Harness()
+        self.addCleanup(h.close)
+        h.seed()
+        with mock.patch.object(pc_main.pc_native, "click_probe_begin", return_value={"rect": [1,2,3,4]}), \
+                mock.patch.object(pc_main.pc_native, "click_probe_end", return_value={"changed": True}), \
+                mock.patch.object(pc_main, "_ax_fingerprint", side_effect=["FP", "new"]), \
+                mock.patch.object(pc_main.pc_ax, "snapshot", side_effect=h._snap) as snaps:
+            out = h.click()
+        self.assertEqual(snaps.call_count, 2)
+        self.assertTrue(out["ax_verified"])
+        self.assertEqual(len(h.calls), 1)
+
+    def test_cancelled_observation_does_not_replay_click(self):
+        h = _Harness()
+        self.addCleanup(h.close)
+        h.seed()
+        with mock.patch.object(pc_main.pc_native, "click_probe_begin", return_value={"rect": [1,2,3,4]}), \
+                mock.patch.object(pc_main.pc_native, "click_probe_end", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                h.click()
+        self.assertEqual(len(h.calls), 1)
+
+    def test_pixel_failure_keeps_ax_evidence(self):
+        h = _Harness(fp_after="new")
+        self.addCleanup(h.close)
+        h.seed()
+        with mock.patch.object(pc_main.pc_native, "click_probe_begin", return_value={"rect": [1,2,3,4]}), \
+                mock.patch.object(pc_main.pc_native, "click_probe_end", side_effect=OSError):
+            self.assertTrue(h.click()["ax_verified"])
+        self.assertEqual(len(h.calls), 1)
+
+    def test_post_click_reads_overlap_without_replaying_input(self):
+        import threading
+        h = _Harness(fp_after="new")
+        self.addCleanup(h.close)
+        h.seed()
+        barrier = threading.Barrier(2, timeout=1)
+        def pixel(*args):
+            barrier.wait()
+            return {"changed": True}
+        def snapshot(*args):
+            barrier.wait()
+            return h._snap()
+        with mock.patch.object(pc_main.pc_native, "click_probe_begin", return_value={"rect": [1, 2, 3, 4]}), \
+                mock.patch.object(pc_main.pc_native, "click_probe_end", pixel), \
+                mock.patch.object(pc_main.pc_ax, "snapshot", snapshot):
+            out = h.click()
+        self.assertFalse(barrier.broken)
+        self.assertTrue(out["verified"])
+        self.assertEqual(h.calls, [("click", "@s1:e5")])
+
     def _run(self, **kw):
         h = _Harness(**kw)
         self.addCleanup(h.close)

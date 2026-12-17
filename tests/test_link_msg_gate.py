@@ -140,13 +140,13 @@ class MessageSplitTest(unittest.TestCase):
         pieces = dsh_link_policy.messages(local_link=LOCAL, local_kind="lan")
         links = self._links(pieces)
         self.assertEqual(links, [LOCAL])
-        self.assertEqual(len(pieces), 2)  # 招呼一条 + 链接一条
+        self.assertEqual(len(pieces), 1)  # 只发纯链接，不发模板招呼
 
     def test_lan_plus_public_sends_two_link_messages(self):
         pieces = dsh_link_policy.messages(local_link=LOCAL, local_kind="lan",
                                           public_link=PUBLIC)
         self.assertEqual(self._links(pieces), [LOCAL, PUBLIC])
-        self.assertEqual(len(pieces), 3)  # 招呼 + 两条链接
+        self.assertEqual(len(pieces), 2)  # 两条纯链接，不发模板招呼
 
     def test_link_pieces_contain_only_the_link(self):
         pieces = dsh_link_policy.messages(local_link=LOCAL, local_kind="lan",

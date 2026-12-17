@@ -43,11 +43,19 @@ import CoreGraphics
                         let wFilter = SCContentFilter(desktopIndependentWindow: target)
                         let wCfg = SCStreamConfiguration()
                         wCfg.showsCursor = false
-                        let fw = max(1, Int(target.frame.width.rounded()))
-                        let fh = max(1, Int(target.frame.height.rounded()))
+                        wCfg.ignoreShadowsSingleWindow = true
+                        guard let fw = Int(exactly: target.frame.width.rounded()),
+                              let fh = Int(exactly: target.frame.height.rounded()), fw > 0, fh > 0 else {
+                            print("err bad_window_size"); fflush(stdout)
+                            continue
+                        }
                         wCfg.width = fw
                         wCfg.height = fh
                         let frame = try await SCScreenshotManager.captureImage(contentFilter: wFilter, configuration: wCfg)
+                        guard frame.width == fw, frame.height == fh else {
+                            print("err unexpected_size"); fflush(stdout)
+                            continue
+                        }
                         print(writePNG(frame, to: path)); fflush(stdout)
                     } catch {
                         print("err win_capture_failed"); fflush(stdout)
@@ -72,9 +80,12 @@ import CoreGraphics
                     config.sourceRect = CGRect(x: x, y: y, width: w, height: h)
                     config.width = w
                     config.height = h
-                } else {
+                } else if x == 0 && y == 0 && w == 0 && h == 0 {
                     config.width = display.width
                     config.height = display.height
+                } else {
+                    print("err bad_region"); fflush(stdout)
+                    continue
                 }
                 do {
                     let frame = try await SCScreenshotManager.captureImage(contentFilter: displayFilter, configuration: config)

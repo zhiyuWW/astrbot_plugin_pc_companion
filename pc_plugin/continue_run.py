@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 import json
 import os
 import re
@@ -845,6 +846,17 @@ def hard_deny_text(tool_name: str, payload: Any = None) -> str:
     except Exception:  # noqa: BLE001
         return ""
 
+# 只有运行中的批次强引用信号；停止后新批次绝不复用旧信号。
+_batch_signals = weakref.WeakValueDictionary()
+
+
+def batch_signal(event):
+    umo = str(getattr(event, "unified_msg_origin", "") or "")
+    if not umo:
+        return asyncio.Event()
+    return _batch_signals.setdefault((asyncio.get_running_loop(), umo), asyncio.Event())
+
+
 def note_user_activity(event: Any) -> None:
     """用户新请求时间戳（BL/main.py on_llm_request 钩子转发）。用于「用户无新消息」判据。"""
     try:
@@ -863,6 +875,21 @@ def note_user_activity(event: Any) -> None:
             pass
         _txt = str(getattr(event, "message_str", "") or "").strip()
         if _txt:
+            if _batch_signals and re.fullmatch(
+                    r"(?:请|先|快|马上|立刻)*(?:停|停下|停一下|停下来|暂停|停止|取消|结束|别动了|别操作了|我来接管|stop)"
+                    r"(?:当前|本次)?(?:电脑操作|操作|任务|执行|批处理)?[吧了！!。\s]*", _txt, re.I):
+                try:
+                    current = asyncio.get_running_loop()
+                except RuntimeError:
+                    current = None
+                for key, signal in list(_batch_signals.items()):
+                    loop, origin = key
+                    if origin == umo and not loop.is_closed():
+                        _batch_signals.pop(key, None)
+                        if loop is current:
+                            signal.set()
+                        else:
+                            loop.call_soon_threadsafe(signal.set)
             _LAST_USER_TEXT[umo] = _txt[:500]
             if len(_LAST_USER_TEXT) > 200:
                 _LAST_USER_TEXT.clear()
@@ -2748,5 +2775,3 @@ async def _deliver_done(plugin: Any, umo: str, st: dict,
         return False, last_why
     except Exception as exc:  # noqa: BLE001
         return False, "deliver_exc:%s" % type(exc).__name__
-
-

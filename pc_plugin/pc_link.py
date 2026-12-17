@@ -21,7 +21,7 @@ def _cloudflared_candidates():
         pass
     return first + ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared"]
 CLOUDFLARED_CANDIDATES = _cloudflared_candidates()
-ALIVE_STATUS = (200, 301, 302, 401)  # 401 = 服务在，只是需要令牌
+ALIVE_STATUS = (200, 301, 302, 401, 429)  # 401/429 = 服务在（需令牌或探测触发限流）
 def find_cloudflared(candidates=None):
     for p in (candidates or CLOUDFLARED_CANDIDATES):
         q = os.path.expanduser(p)
@@ -234,9 +234,13 @@ def dsh_web_port():
             continue
         info = _run_quiet(["/usr/sbin/lsof", "-nP", "-a", "-p", pid,
                            "-iTCP", "-sTCP:LISTEN"])
-        m = re.search(r"TCP 127\.0\.0\.1:(\d+) \(LISTEN\)", info)
-        if m:
-            return int(m.group(1))
+        ports = [int(p) for p in re.findall(r"TCP 127\.0\.0\.1:(\d+) \(LISTEN\)", info)]
+        if not ports:
+            continue
+        for cand in ports:
+            if is_alive(probe_http("http://127.0.0.1:%d/" % cand, 1.0)):
+                return cand
+        return ports[0]
     return 0
 def start_dsh_app(timeout=10.0):
     """调起本机 DSH 桌面 App —— 它的 Web GUI 就是手机网关的上游。

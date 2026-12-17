@@ -143,7 +143,7 @@ SHOT_PADDING = 8          # 窗口 bbox 外扩（逻辑点）：给标题栏/边
 ELEMENT_PADDING = 4       # 元素 bbox 外扩
 SHOT_MAX_PADDING = 240
 FULL_PRESETS = ("full", "all", "screen")
-BATCH_OPS = ("click", "type", "key", "wait", "screen")
+BATCH_OPS = ("click", "type", "key", "wait", "screen", "drag", "scroll", "hold")
 BATCH_MAX_STEPS = 12
 BATCH_WAIT_MAX_MS = 5000
 def shot_padding(value=SHOT_PADDING):
@@ -534,6 +534,16 @@ def parse_batch_steps(steps, max_steps=BATCH_MAX_STEPS):
                         "msg": "第 %d 步 op 不支持（%s）" % (i, op or "空")}
         step = dict(item)
         step["op"] = op
+        if op in ("drag", "scroll", "hold"):
+            fields = ("x", "y", "x2", "y2") if op == "drag" else ("x", "y")
+            valid = all(type(item.get(k)) is int and item[k] >= 0 for k in fields)
+            if op == "scroll":
+                delta = (item.get("dx", 0), item.get("dy", 0))
+                valid = valid and any(delta) and all(type(d) is int and abs(d) <= 20 for d in delta)
+            if op == "hold":
+                valid = valid and type(item.get("ms")) is int and 1 <= item["ms"] <= 5000
+            if not valid or item.get("ref") or item.get("assume_pixel_coords"):
+                return [], {"ok": False, "code": "BAD_STEPS", "msg": "手势参数非法，需要整屏逻辑坐标"}
         if op == "click":
             if not (str(item.get("ref") or "").strip()
                     or (item.get("x") is not None and item.get("y") is not None)):

@@ -91,18 +91,13 @@ def greeting(*, local_link="", local_kind="", public_link="", errors=None):
 
 
 def messages(*, local_link="", local_kind="", public_link="", errors=None):
-    """本轮要直发的消息列表：**招呼一条，每条链接各自一条**。
+    """本轮要直发的消息列表：**只发纯链接本身，不发任何模板招呼语或失败模板句**。
 
-    红线：链接绝不与招呼（或任何文字）拼成同一条消息；也不与陪伴语音混发
-    （语音由陪伴插件自己生成，本模块只发纯文本）。
+    招呼与失败说明完全交由模型人格自然回复；每条链接各自一条纯文本消息，不与文字混发。
     """
     local_link = str(local_link or "")
     public_link = str(public_link or "")
     pieces = []
-    text = greeting(local_link=local_link, local_kind=local_kind,
-                    public_link=public_link, errors=errors)
-    if text:
-        pieces.append(text)
     if local_link:
         pieces.append(local_link)
     if public_link:

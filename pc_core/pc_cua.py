@@ -240,6 +240,7 @@ def capture(path, region=None, timeout=SYSTEM_TIMEOUT, window_id=None):
     """截主屏到 path（PNG），返回像素/逻辑尺寸、scale、字节数；失败带 error。
 
     region: 逻辑点 (x, y, w, h) 或 "x,y,w,h"，对应 screencapture -R。
+    window_id: 正 UInt32，与 region 互斥。窗口失败不允许退回主屏。
     """
     try:
         reg = parse_region(region)
@@ -252,16 +253,23 @@ def capture(path, region=None, timeout=SYSTEM_TIMEOUT, window_id=None):
     pw = ph = 0
     try:
         from . import sck_capture
-        sck_to = min(float(timeout or 5.0), 5.0)
-        if window_id and not reg:
-            sck_res = sck_capture.capture_window(path, window_id, timeout=sck_to)
+        sck_to = min(float(timeout if timeout is not None else 5.0), 5.0)
+        if window_id is not None:
+            wid = sck_capture.normalize_window_id(window_id)
+            if not wid or reg:
+                return {"error": "window_id 必须为正 UInt32，且不能与 region 同时指定"}
+            sck_res = sck_capture.capture_window(path, wid, timeout=sck_to)
         else:
             sck_res = sck_capture.capture_region(path, reg, timeout=sck_to)
         if sck_res is not None:
             pw, ph = sck_res
+            if type(pw) is not int or type(ph) is not int:
+                pw = ph = 0
     except Exception:
         pw = ph = 0
     if pw <= 0 or ph <= 0:
+        if window_id is not None:
+            return {"error": "窗口截图失败，未回退到全屏"}
         argv = [SCREENCAPTURE, "-x"]
         if reg:
             argv += ["-R", "%d,%d,%d,%d" % reg]
@@ -271,7 +279,10 @@ def capture(path, region=None, timeout=SYSTEM_TIMEOUT, window_id=None):
         if rc != 0 or not os.path.isfile(path):
             return {"error": "截图失败：" + ((err or "").strip()[:200] or "screencapture 返回 " + str(rc))}
         pw, ph = image_size(path)
-    if reg:
+    if window_id is not None:
+        # Swift requests one pixel per window point, without shadows.
+        lw, lh = pw, ph
+    elif reg:
         lw, lh = reg[2], reg[3]
     else:
         lw, lh = screen_size_logical(timeout)

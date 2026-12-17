@@ -296,6 +296,31 @@ class DecisionGateVoiceTest(unittest.TestCase):
         self.assertIs(_run(decision_gate.evaluate("帮我把文件改个名，别出声"))["voice"], False)
         self.assertIs(decision_gate.last_voice(), False)
 
+    def test_voice_false_ignored_when_operate_is_false(self):
+        fake = _Fake({"operate": {"probability": 0.05},
+                      "channel": {"choice": "ax", "probability": 0.8},
+                      "voice": {"probability": 0.03}})
+        decision_gate.configure(ask=fake.ask)
+        out = _run(decision_gate.evaluate("我要出门一趟，你自己在家乖乖的"))
+        self.assertIs(out["operate"], False)
+        self.assertIs(out["voice"], False)
+        self.assertIsNone(decision_gate.last_voice())
+
+    def test_operate_false_clears_stale_voice_false(self):
+        fake_pc = _Fake({"operate": {"probability": 0.9},
+                         "channel": {"choice": "ax", "probability": 0.8},
+                         "voice": {"probability": 0.03}})
+        decision_gate.configure(ask=fake_pc.ask)
+        _run(decision_gate.evaluate("帮我把文件改个名，别出声"))
+        self.assertIs(decision_gate.last_voice(), False)
+
+        fake_chat = _Fake({"operate": {"probability": 0.05},
+                           "channel": {"choice": "ax", "probability": 0.8},
+                           "voice": {"probability": 0.03}})
+        decision_gate.configure(ask=fake_chat.ask)
+        _run(decision_gate.evaluate("好，知道了"))
+        self.assertIsNone(decision_gate.last_voice())
+
     def test_voice_missing_question_is_none(self):
         fake = _Fake(YES)  # 宿主只回两题
         decision_gate.configure(ask=fake.ask)

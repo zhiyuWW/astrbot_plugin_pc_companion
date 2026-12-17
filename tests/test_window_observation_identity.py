@@ -48,6 +48,25 @@ class WindowObservation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["snapshot_id"], "B")
         self.assertTrue(all(x["ref"].startswith("@B:") for x in result["elements"]))
 
+    async def test_new_generation_never_advertises_old_actions(self):
+        old = await self.observe()
+        new = {"ok":True, "app":"Editor", "snapshot_id":"latest",
+               "elements":[{"role":"button","name":"item"+str(i),"ref":"@latest:e"+str(i)} for i in range(108)]}
+        with patch.object(m.pc_ax, "snapshot", return_value=new):
+            out = await self.observe(since=old["snapshot_id"])
+        self.assertEqual(out["snapshot_id"], "latest")
+        self.assertFalse(out["changed"])
+        self.assertTrue(out["refs_changed"])
+
+    async def test_incomplete_frame_is_not_a_delta_baseline(self):
+        first = await self.observe()
+        broken = {"ok":True,"app":"Editor","snapshot_id":"partial","complete":False,
+                  "elements":[{"role":"button","name":"X","ref":"@partial:e0"}]}
+        with patch.object(m.pc_ax, "snapshot", return_value=broken):
+            out = await self.observe(since=first["snapshot_id"])
+        self.assertFalse(out.get("since_hit"))
+        self.assertFalse((await self.observe(since="partial")).get("since_hit"))
+
     async def test_explicit_full_wins_over_since(self):
         a = await self.observe()
         result = await self.observe(full=True, since=a["snapshot_id"])

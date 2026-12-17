@@ -16,6 +16,8 @@ import json
 import os
 import shutil
 import subprocess
+from copy import deepcopy
+from threading import Lock
 
 from pc_core import qos
 
@@ -150,7 +152,7 @@ def snapshot(app="", window_id="", interactive_only=True, max_depth=DEFAULT_DEPT
         args += ["--timeout-ms", str(ms)]
     run_timeout = max(TIMEOUT, sec + 2.0) if sec > 0 else SNAPSHOT_TIMEOUT
     env, err = _run(args, run_timeout, background=True)
-    if env is None:
+    if env is None or err:
         return {"ok": False, "code": err.split(":")[0], "msg": err,
                 "depth": depth, "root": root_ref, "timeout": sec}
     data = env.get("data") or {}
@@ -160,6 +162,7 @@ def snapshot(app="", window_id="", interactive_only=True, max_depth=DEFAULT_DEPT
     _walk(data.get("tree") or {}, items, 0, depth)
     complete = data.get("complete") is not False
     return {"ok": True, "app": data.get("app") or app, "snapshot_id": data.get("snapshot_id") or "",
+            "window_id": str(data.get("window_id") or window_id or ""),
             "count": len(items), "elements": items,
             "complete": bool(complete), "truncated": not complete,
             "ref_count": data.get("ref_count"), "depth": depth, "root": root_ref,
@@ -245,21 +248,25 @@ def type_text(ref, text):
             .get("verification_scope") or ""}
 
 
+MAX_DIFF_SCOPES = 32
+MAX_DIFF_ELEMENTS = 512
+_DIFF_LOCK = Lock()
 _LAST_ELEMENTS = {}
 
 
-def _elem_key(el):
-    return (
-        str(el.get("ref") or ""),
-        str(el.get("role") or ""),
-        str(el.get("name") or ""),
-    )
+def _elem_key(el, index):
+    # eN 是遍历位置，仅用于差分，动作始终使用新帧完整 ref。
+    ref = str(el.get("ref") or "")
+    prefix, _, number = ref.partition(":e")
+    if prefix.startswith("@") and number.isdigit():
+        return ("slot", number)
+    return ref or index
 
 
 def diff_elements(prev_elements, curr_elements):
     """计算两帧 AX 控件列表的增量 diff（added/changed/removed/unchanged），省 Token。"""
-    prev_map = {str(e.get("ref") or i): e for i, e in enumerate(prev_elements or [])}
-    curr_map = {str(e.get("ref") or i): e for i, e in enumerate(curr_elements or [])}
+    prev_map = {_elem_key(e, i): e for i, e in enumerate(prev_elements or [])}
+    curr_map = {_elem_key(e, i): e for i, e in enumerate(curr_elements or [])}
     added, changed, removed = [], [], []
     unchanged = 0
     for k, cur in curr_map.items():
@@ -280,15 +287,24 @@ def diff_elements(prev_elements, curr_elements):
 
 def snapshot_diff(app="", window_id="", interactive_only=True, max_depth=DEFAULT_DEPTH,
                   timeout=TIMEOUT, root="", background=False):
-    """抓取 AX 快照并与同 app 上一帧计算增量 diff；首帧返回全量，后续帧附带 diff 字段。"""
+    """同窗口同查询的完整快照附带 diff。保留 background 兼容旧调用，snapshot 已后台执行。"""
     res = snapshot(app=app, window_id=window_id, interactive_only=interactive_only,
-                   max_depth=max_depth, timeout=timeout, root=root, background=background)
+                   max_depth=max_depth, timeout=timeout, root=root)
     if not res.get("ok"):
         return res
-    key = str(res.get("app") or app or "_front")
-    curr = list(res.get("elements") or [])
-    prev = _LAST_ELEMENTS.get(key)
-    _LAST_ELEMENTS[key] = curr
+    wid = str(res.get("window_id") or window_id or "")
+    if not wid:  # 无法确认窗口，避免同 app 跨窗口比较
+        return res
+    key = (str(res.get("app") or app), wid, bool(interactive_only),
+           _clamp_depth(max_depth), str(root or "").strip())
+    curr = res.get("elements") or []
+    with _DIFF_LOCK:
+        prev = _LAST_ELEMENTS.pop(key, None)
+        if res.get("complete") is False or res.get("truncated") or len(curr) > MAX_DIFF_ELEMENTS:
+            return res
+        _LAST_ELEMENTS[key] = deepcopy(curr)
+        if len(_LAST_ELEMENTS) > MAX_DIFF_SCOPES:
+            del _LAST_ELEMENTS[next(iter(_LAST_ELEMENTS))]
     if prev is not None:
         res["diff"] = diff_elements(prev, curr)
     return res

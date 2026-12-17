@@ -1560,6 +1560,11 @@ async def on_request(plugin, event, req) -> None:
     if not intent:
         _overlay_round_settle(plugin, event)  # 未命中：按未命中轮结算
         return
+    # 纯 DSH 链接请求：保留工具表让模型直接调 pc_dsh_link，不弹出桌面操作提示框、不注入读屏契约
+    _low = text.lower()
+    if "dsh" in _low and ("链接" in text or "link" in _low):
+        _overlay_round_settle(plugin, event)
+        return
     flow = None
     key = ""
     if private and admin:  # 召回流程经验沿用同一道门禁：仅管理员私聊

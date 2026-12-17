@@ -258,7 +258,7 @@ class ExternalTunnelModeTest(unittest.IsolatedAsyncioTestCase):
             link = await fake._public_link(8765, 2)
         self.assertEqual(link, "https://pc.example.com/p/" + "a" * 32)  # 尾部 / 已去掉
         self.assertEqual(fake.calls["start_proxy"],
-                         [{"port": 8765, "code_ttl": 120, "listen": 18779}])
+                         [{"port": 8765, "code_ttl": 0, "listen": 18779}])
         self.assertEqual(fake.calls["public_fail"], [])
         self.assertEqual(fake.tunnel["url"], "https://pc.example.com")
 

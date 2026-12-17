@@ -307,6 +307,9 @@ def warp(x, y):
     try:
         if not _load():
             return False, "unavailable:" + _LOAD_ERR
+        reason = input_block_reason()
+        if reason:
+            return False, reason
         rc = _AS.CGWarpMouseCursorPosition(CGPoint(float(x), float(y)))
         return (rc == 0), ("" if rc == 0 else "warp-rc=%s" % rc)
     except Exception as exc:  # noqa: BLE001
@@ -333,6 +336,9 @@ def event_post_move(x, y):
             return False, "unavailable:" + _LOAD_ERR
         if not ax_trusted():
             return False, "need_permission"
+        reason = input_block_reason()
+        if reason:
+            return False, reason
         ev = _AS.CGEventCreateMouseEvent(None, _EV_MOUSE_MOVED,
                                          CGPoint(float(x), float(y)), 0)
         if not ev:
@@ -393,28 +399,52 @@ def user_idle_seconds():
         return None
 
 
-def wait_user_quiet(quiet_ms=500, budget_ms=1000):
-    """前台系统输入前守卫：锁屏返回 SESSION_LOCKED；用户活跃时等待安静或返回 USER_ACTIVE。"""
+def input_block_reason(quiet_ms=500) -> str:
+    """单次采样，不等待。HIDSystemState 排除合并会话中的程序事件。"""
     if session_locked() is True:
-        return False, "SESSION_LOCKED"
-    quiet_sec = max(0.0, float(quiet_ms) / 1000.0)
-    if quiet_sec <= 0.0:
-        return True, ""
+        return "SESSION_LOCKED"
+    if quiet_ms <= 0:
+        return ""
     idle = user_idle_seconds()
-    if idle is None or idle >= quiet_sec:
-        return True, ""
+    return "USER_ACTIVE" if idle is not None and idle < quiet_ms / 1000.0 else ""
+
+
+def wait_user_quiet(quiet_ms=500, budget_ms=1000):
     deadline = time.perf_counter() + max(0.0, float(budget_ms) / 1000.0)
-    while time.perf_counter() < deadline:
-        time.sleep(0.05)
-        if session_locked() is True:
-            return False, "SESSION_LOCKED"
-        idle = user_idle_seconds()
-        if idle is None or idle >= quiet_sec:
-            return True, ""
-    return False, "USER_ACTIVE"
+    while True:
+        reason = input_block_reason(float(quiet_ms))
+        remaining = deadline - time.perf_counter()
+        if reason != "USER_ACTIVE" or remaining <= 0:
+            return not reason, reason
+        time.sleep(min(0.05, remaining))
 
 
-def cg_click(x, y, button="left", clicks=1, hold_ms=0):
+def _hold(seconds, stopped=None):
+    while seconds > 0:
+        if stopped and stopped():
+            return "USER_STOPPED"
+        interval = min(0.05, seconds)
+        time.sleep(interval)
+        seconds -= interval
+        reason = input_block_reason()
+        if reason:
+            return reason
+    return ""
+
+
+def _mouse_event(kind, x, y, btn, count=0):
+    ev = _AS.CGEventCreateMouseEvent(None, kind, CGPoint(x, y), int(btn == "right"))
+    if not ev:
+        return "create-event-failed"
+    try:
+        if count:
+            _AS.CGEventSetIntegerValueField(ev, _KCGMOUSEEVENTCLICKSTATE, count)
+        return "" if _post(ev) else "post-failed"
+    finally:
+        _release(ev)
+
+
+def cg_click(x, y, button="left", clicks=1, hold_ms=0, *, stopped=None):
     """原生鼠标点击（down+up，<0.05ms；支持 hold_ms 长按）：返回 (ok, err)。
     未授权 → (False, "need_permission")（CGEventPost 会被系统静默丢弃，不能假装成功）。
     """
@@ -434,29 +464,24 @@ def cg_click(x, y, button="left", clicks=1, hold_ms=0):
             fx, fy = float(x), float(y)
         except (TypeError, ValueError):
             return False, "bad-coords"
-        warp(fx, fy)  # 光标先到位（0.02ms），hover/焦点类 app 才认
-        mv = _AS.CGEventCreateMouseEvent(None, _EV_MOUSE_MOVED, CGPoint(fx, fy), 0)
-        if mv:
-            _post(mv)
-            _release(mv)
         hold = max(0.0, min(5000.0, float(hold_ms or 0))) / 1000.0
+        ok, err = warp(fx, fy)
+        if not ok:
+            return False, err
+        err = _mouse_event(_EV_MOUSE_MOVED, fx, fy, "left")
+        if err:
+            return False, err
         down_type, up_type = _MOUSE[btn]
-        for i in range(n):
-            for ev_type in (down_type, up_type):
-                ev = _AS.CGEventCreateMouseEvent(None, ev_type, CGPoint(fx, fy), 0)
-                if not ev:
-                    return False, "create-event-failed"
-                try:
-                    try:  # 双击/三击：clickState 递增加速 app 识别
-                        _AS.CGEventSetIntegerValueField(ev, _KCGMOUSEEVENTCLICKSTATE, i + 1)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    if not _post(ev):
-                        return False, "post-failed"
-                finally:
-                    _release(ev)
-                if ev_type == down_type and hold > 0.0:
-                    time.sleep(hold)
+        for count in range(1, n + 1):
+            err = input_block_reason() or _mouse_event(down_type, fx, fy, btn, count)
+            if err:
+                return False, err
+            try:
+                reason = _hold(hold, stopped)
+            finally:
+                err = _mouse_event(up_type, fx, fy, btn, count)
+            if reason or err:
+                return False, reason or err
         return True, ""
     except Exception as exc:  # noqa: BLE001
         return False, repr(exc)[:160]
@@ -471,7 +496,9 @@ def cg_scroll(x, y, delta_y=0, delta_x=0):
         dx = max(-20, min(20, int(delta_x or 0)))
         if dy == 0 and dx == 0:
             return False, "zero-scroll"
-        warp(float(x), float(y))
+        ok, err = warp(float(x), float(y))
+        if not ok:
+            return False, err
         ev = _AS.CGEventCreateScrollWheelEvent(None, 1, 2, dy, dx)
         if not ev:
             return False, "create-event-failed"
@@ -485,7 +512,7 @@ def cg_scroll(x, y, delta_y=0, delta_x=0):
         return False, repr(exc)[:160]
 
 
-def cg_drag(x1, y1, x2, y2, button="left", steps=10, duration_ms=120):
+def cg_drag(x1, y1, x2, y2, button="left", steps=10, duration_ms=120, *, stopped=None):
     """原生鼠标拖拽（down -> 线性插值 dragged -> up，异常必释放）：返回 (ok, err)。"""
     try:
         if not _load():
@@ -500,36 +527,34 @@ def cg_drag(x1, y1, x2, y2, button="left", steps=10, duration_ms=120):
         dt = max(0.0, min(2000.0, float(duration_ms or 0))) / 1000.0 / n
         down_type, up_type = _MOUSE[btn]
         drag_type = 6 if btn == "left" else 7
-        warp(fx1, fy1)
-        ev_down = _AS.CGEventCreateMouseEvent(None, down_type, CGPoint(fx1, fy1), 0)
-        if not ev_down:
-            return False, "create-event-failed"
-        try:
-            if not _post(ev_down):
-                return False, "post-failed"
-        finally:
-            _release(ev_down)
+        ok, err = warp(fx1, fy1)
+        if not ok:
+            return False, err
+        px, py = fx1, fy1
+        err = _mouse_event(down_type, px, py, btn)
+        if err:
+            return False, err
         try:
             for i in range(1, n + 1):
-                t = i / float(n)
-                px = fx1 + (fx2 - fx1) * t
-                py = fy1 + (fy2 - fy1) * t
-                ev_drag = _AS.CGEventCreateMouseEvent(None, drag_type, CGPoint(px, py), 0)
-                if ev_drag:
-                    try:
-                        _post(ev_drag)
-                    finally:
-                        _release(ev_drag)
-                if dt > 0.0:
-                    time.sleep(dt)
+                if stopped and stopped():
+                    err = "USER_STOPPED"
+                    break
+                err = input_block_reason()
+                if err:
+                    break
+                t = i / n
+                x = fx1 + (fx2 - fx1) * t
+                y = fy1 + (fy2 - fy1) * t
+                err = _mouse_event(drag_type, x, y, btn)
+                if err:
+                    break
+                px, py = x, y
+                err = _hold(dt, stopped)
+                if err:
+                    break
         finally:
-            ev_up = _AS.CGEventCreateMouseEvent(None, up_type, CGPoint(fx2, fy2), 0)
-            if ev_up:
-                try:
-                    _post(ev_up)
-                finally:
-                    _release(ev_up)
-        return True, ""
+            up_err = _mouse_event(up_type, px, py, btn)
+        return not (err or up_err), err or up_err
     except Exception as exc:  # noqa: BLE001
         return False, repr(exc)[:160]
 
@@ -547,42 +572,73 @@ def cg_key_event(key, direction="down"):
         kc, flags, err = parse_combo(key)
         if kc is None:
             return False, "bad-key:" + str(err or "")[:60]
-        is_down = (d == "down")
-        ev = _AS.CGEventCreateKeyboardEvent(None, kc, is_down)
-        if not ev:
-            return False, "create-event-failed"
-        try:
-            if flags:
-                _AS.CGEventSetFlags(ev, ctypes.c_uint64(flags))
-            if not _post(ev):
-                return False, "post-failed"
-        finally:
-            _release(ev)
-        if is_down:
-            _HELD_KEYS.add(kc)
-        else:
-            _HELD_KEYS.discard(kc)
-        return True, ""
+        with _KEY_LOCK:
+            return _key_event(kc, d == "down", flags)
     except Exception as exc:  # noqa: BLE001
         return False, repr(exc)[:160]
 
 
+_KEY_LOCK = threading.Lock()
+
+
+def _key_event(kc, down, flags=0, buf=None):
+    # 调用者持锁，保证投递和登记不会被并发清理拆开。
+    if down:
+        reason = input_block_reason()
+        if reason:
+            return False, reason
+    elif kc not in _HELD_KEYS:
+        return False, "key-not-held"
+    ev = _AS.CGEventCreateKeyboardEvent(None, kc, down)
+    if not ev:
+        return False, "create-event-failed"
+    try:
+        if flags:
+            _AS.CGEventSetFlags(ev, ctypes.c_uint64(flags))
+        if buf is not None:
+            _AS.CGEventKeyboardSetUnicodeString(ev, len(buf), buf)
+        if not _post(ev):
+            return False, "post-failed"
+        if down:
+            _HELD_KEYS.add(kc)
+        else:
+            _HELD_KEYS.discard(kc)
+        return True, ""
+    finally:
+        _release(ev)
+
+
+def fallback_block(error):
+    """仅在确认未开始投递时允许切换引擎。创建失败也可能发生在 up。"""
+    error = str(error or "")
+    if error == "need_permission" or error.startswith(("unavailable:", "bad-combo:")):
+        return ""
+    if error in ("USER_ACTIVE", "SESSION_LOCKED", "WINDOW_CHANGED", "USER_STOPPED"):
+        return error
+    return "DELIVERY_UNKNOWN"
+
+
+def _tap(kc, flags=0, buf=None):
+    with _KEY_LOCK:
+        if kc in _HELD_KEYS:
+            return False, "key-already-held"
+        ok, err = _key_event(kc, True, flags, buf)
+        return _key_event(kc, False, flags) if ok else (False, err)
+
+
 def release_held_keys():
-    """释放所有通过 cg_key_event 按住未抬起的键，返回释放数量。"""
-    if not _HELD_KEYS or not _load():
-        _HELD_KEYS.clear()
-        return 0
-    released = 0
-    for kc in list(_HELD_KEYS):
-        ev = _AS.CGEventCreateKeyboardEvent(None, kc, False)
-        if ev:
+    """仅清理本模块已投递的按键。失败项保留供重试。"""
+    with _KEY_LOCK:
+        if not _HELD_KEYS or not _load() or not ax_trusted():
+            return 0
+        released = 0
+        for kc in tuple(_HELD_KEYS):
             try:
-                _post(ev)
-                released += 1
-            finally:
-                _release(ev)
-        _HELD_KEYS.discard(kc)
-    return released
+                ok, _ = _key_event(kc, False)
+                released += int(ok)
+            except Exception:  # 一个键创建失败不影响其他键
+                continue
+        return released
 
 
 def cg_key(combo):
@@ -595,18 +651,7 @@ def cg_key(combo):
             return False, "bad-combo:" + str(err or "")[:60]
         if not ax_trusted():
             return False, "need_permission"
-        for is_down in (True, False):
-            ev = _AS.CGEventCreateKeyboardEvent(None, kc, is_down)
-            if not ev:
-                return False, "create-event-failed"
-            try:
-                if flags:
-                    _AS.CGEventSetFlags(ev, ctypes.c_uint64(flags))
-                if not _post(ev):
-                    return False, "post-failed"
-            finally:
-                _release(ev)
-        return True, ""
+        return _tap(kc, flags)
     except Exception as exc:  # noqa: BLE001
         return False, repr(exc)[:160]
 def _utf16_chunks(text, limit=16):
@@ -640,22 +685,9 @@ def cg_type(text):
             units = chunk.encode("utf-16-le", "surrogatepass")
             n = len(units) // 2
             buf = (ctypes.c_uint16 * n).from_buffer_copy(units)
-            down = _AS.CGEventCreateKeyboardEvent(None, 0, True)
-            if not down:
-                return False, "create-event-failed"
-            try:
-                _AS.CGEventKeyboardSetUnicodeString(down, n, buf)
-                if not _post(down):
-                    return False, "post-failed"
-            finally:
-                _release(down)
-            up = _AS.CGEventCreateKeyboardEvent(None, 0, False)
-            if not up:
-                return False, "create-event-failed"
-            try:
-                _post(up)
-            finally:
-                _release(up)
+            ok, err = _tap(0, buf=buf)
+            if not ok:
+                return False, err
         return True, ""
     except Exception as exc:  # noqa: BLE001
         return False, repr(exc)[:160]
@@ -946,6 +978,11 @@ def click_probe_begin(x, y):
                 "cached": False}
     except Exception:  # noqa: BLE001
         return None
+
+def click_settle_seconds():
+    return 0.005 if time.perf_counter() - float(_LAST_PROBE_END_AT or 0.0) < 0.3 else 0.02
+
+
 def click_probe_end(probe, settle=None):
     """点击后的变化探测：返回 {changed, confirm_ms, probe_ms, backend}；不可用返回 None。
     confirm_ms = settle + 抓图总开销；probe_ms = 本次实际抓图耗时。距上次 end <300ms
@@ -955,10 +992,10 @@ def click_probe_end(probe, settle=None):
     try:
         if not isinstance(probe, dict) or not probe.get("rect"):
             return None
-        now0 = time.perf_counter()
         if settle is None:
-            settle = 0.005 if (now0 - float(_LAST_PROBE_END_AT or 0.0)) < 0.3 else 0.02
-        time.sleep(max(0.0, min(0.2, float(settle))))
+            settle = click_settle_seconds()
+        if settle:
+            time.sleep(max(0.0, min(0.2, float(settle))))
         rx, ry, rw, rh = probe["rect"]
         t_hash = time.perf_counter()
         hv = cg_hash(rx, ry, rw, rh)

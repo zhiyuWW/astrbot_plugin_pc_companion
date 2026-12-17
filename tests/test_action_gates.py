@@ -97,6 +97,7 @@ class _Harness:
             mock.patch.object(pc_main.pc_native, "click_probe_begin", lambda *_a: None),
             mock.patch.object(pc_main.pc_native, "click_probe_end", lambda *_a: None),
             mock.patch.object(pc_main.pc_native, "hash_backend", lambda: "sha256"),
+            mock.patch.object(pc_main.pc_native, "input_block_reason", return_value=""),
             mock.patch.object(pc_main.pc_native, "ax_trusted", lambda: False),
             mock.patch.object(pc_main, "_ax_elements_cached",
                               lambda plugin, app: list(self.elements)),

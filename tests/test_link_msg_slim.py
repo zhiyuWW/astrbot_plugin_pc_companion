@@ -112,11 +112,7 @@ class GreetingSlimTest(unittest.TestCase):
     def test_messages_never_mix_greeting_and_link(self):
         pieces = dsh_link_policy.messages(local_link=LOCAL, local_kind="lan",
                                           public_link=PUBLIC)
-        self.assertEqual(pieces, [dsh_link_policy.GREETING_OK, LOCAL, PUBLIC])
-        self.assertNotIn(LOCAL, pieces[0])
-        self.assertNotIn(PUBLIC, pieces[0])
-        self.assertEqual(pieces[1], LOCAL)   # 链接单独一条，无额外文字
-        self.assertEqual(pieces[2], PUBLIC)
+        self.assertEqual(pieces, [LOCAL, PUBLIC])  # 只发纯链接，无模板招呼语
 
 
 class DeliverSeparationTest(unittest.TestCase):
@@ -132,8 +128,8 @@ class DeliverSeparationTest(unittest.TestCase):
             return True
 
         flags = asyncio.run(dsh_link_policy.deliver(pieces, send))
-        self.assertEqual(flags, [True, True, True])
-        self.assertEqual(calls, [dsh_link_policy.GREETING_OK, LOCAL, PUBLIC])
+        self.assertEqual(flags, [True, True])
+        self.assertEqual(calls, [LOCAL, PUBLIC])
         # 两次链接 send 是两条独立消息：没有一条同时含两个链接，也没有一条把链接和招呼拼一起
         self.assertFalse(any(LOCAL in c and PUBLIC in c for c in calls))
         self.assertFalse(any("http" in c and _CJK.search(c) and "/p/" in c and
@@ -149,8 +145,8 @@ class DeliverSeparationTest(unittest.TestCase):
             return text != LOCAL
 
         flags = asyncio.run(dsh_link_policy.deliver(pieces, send))
-        self.assertEqual(flags, [True, False, True])
-        self.assertEqual(calls, [dsh_link_policy.GREETING_OK, LOCAL, PUBLIC])
+        self.assertEqual(flags, [False, True])
+        self.assertEqual(calls, [LOCAL, PUBLIC])
 
     def test_send_exception_only_fails_that_piece(self):
         calls = []
@@ -268,11 +264,8 @@ class PcDshLinkSlimSendTest(unittest.TestCase):
     def test_sends_greeting_then_link_separately(self):
         out, sent, event = self._run()
         self.assertTrue(out["ok"])
-        self.assertEqual(len(sent), 2)                       # 招呼一条 + 公网链接一条
-        self.assertEqual(sent[0], dsh_link_policy.GREETING_OK)
-        self.assertEqual(sent[1], PUBLIC)
-        self.assertNotIn("http", sent[0])                    # 招呼里没有链接
-        self.assertLessEqual(_cjk_len(sent[0]), dsh_link_policy.GREETING_MAX_CHARS)
+        self.assertEqual(sent, [PUBLIC])                     # 只发纯链接，人格回复不剥离
+        self.assertFalse(voice_hint.link_delivered(event))
 
     def test_marks_link_turn_for_voice_bypass(self):
         _out, _sent, event = self._run()

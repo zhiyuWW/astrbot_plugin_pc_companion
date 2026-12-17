@@ -35,8 +35,7 @@ class LinkModeTest(unittest.TestCase):
         self.assertTrue(p["want_local"])
         self.assertFalse(p["want_remote"])
         pieces = dsh_link_policy.messages(local_link=LOCAL, local_kind="lan")
-        self.assertEqual(pieces[0], dsh_link_policy.GREETING_OK)  # 一句很短招呼
-        self.assertEqual(pieces[1], LOCAL)                        # 链接单独一条
+        self.assertEqual(pieces, [LOCAL])                         # 只发纯链接，无模板招呼
         out = dsh_link_policy.outcome(mode="local", local_link=LOCAL, delivered=True)
         self.assertTrue(out["ok"])
         self.assertTrue(out["local"])
@@ -47,8 +46,7 @@ class LinkModeTest(unittest.TestCase):
         self.assertFalse(p["want_local"])
         self.assertTrue(p["want_remote"])
         pieces = dsh_link_policy.messages(public_link=PUBLIC)
-        self.assertEqual(pieces[0], dsh_link_policy.GREETING_OK)
-        self.assertEqual(pieces[1], PUBLIC)
+        self.assertEqual(pieces, [PUBLIC])
         out = dsh_link_policy.outcome(mode="remote", public_link=PUBLIC, delivered=True)
         self.assertTrue(out["ok"])
         self.assertFalse(out["local"])
@@ -61,7 +59,7 @@ class LinkModeTest(unittest.TestCase):
         self.assertTrue(p["want_remote"])
         pieces = dsh_link_policy.messages(local_link=LOCAL, local_kind="lan",
                                           public_link=PUBLIC)
-        self.assertEqual(pieces, [dsh_link_policy.GREETING_OK, LOCAL, PUBLIC])
+        self.assertEqual(pieces, [LOCAL, PUBLIC])
         out = dsh_link_policy.outcome(mode="both", local_link=LOCAL, public_link=PUBLIC)
         self.assertTrue(out["ok"])
         self.assertTrue(out["local"])
@@ -75,8 +73,7 @@ class LinkModeTest(unittest.TestCase):
         self.assertIn("关闭", p["remote_reason"])
         errors = {"remote": p["remote_reason"]}
         pieces = dsh_link_policy.messages(local_link=LOCAL, local_kind="lan", errors=errors)
-        self.assertEqual(pieces[1], LOCAL)                             # 局域网链接照样发
-        self.assertEqual(pieces[0], dsh_link_policy.GREETING_LAN_ONLY)  # 只一句最短原因
+        self.assertEqual(pieces, [LOCAL])                              # 局域网链接照样发，无模板语
         out = dsh_link_policy.outcome(mode="both", local_link=LOCAL, errors=errors,
                                       delivered=True)
         self.assertTrue(out["ok"])
@@ -95,8 +92,7 @@ class LinkModeTest(unittest.TestCase):
         errors = {"remote": "公网隧道没建成（cloudflared 未就绪或自检没过）"}
         pieces = dsh_link_policy.messages(local_link=LOCAL, local_kind="loopback",
                                           errors=errors)
-        self.assertEqual(pieces[1], LOCAL)
-        self.assertEqual(pieces[0], dsh_link_policy.GREETING_LOOPBACK)
+        self.assertEqual(pieces, [LOCAL])
         out = dsh_link_policy.outcome(mode="both", local_link=LOCAL, errors=errors)
         self.assertTrue(out["ok"])
         self.assertEqual(out["local_error"] if "local_error" in out else "", "")

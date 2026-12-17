@@ -214,7 +214,8 @@ async def run_plan(plan: Any, *, execute: Callable, observe: Callable,
                    check_coords: Optional[Callable] = None,
                    observe_full: Optional[Callable] = None,
                    app: str = "", max_steps: int = PLAN_MAX_STEPS,
-                   snapshot: str = "", stale: Optional[Callable] = None) -> Dict[str, Any]:
+                   snapshot: str = "", stale: Optional[Callable] = None,
+                   stopped: Optional[Callable] = None) -> Dict[str, Any]:
     """执行一串子步骤；每步验证（观测签名变化 或 工具自身显式校验通过），失败立刻停。
 
     参数均为注入（main.py 注入真实 pc_click/pc_key/pc_type + AX 指纹；drill 注入桩）：
@@ -240,6 +241,8 @@ async def run_plan(plan: Any, *, execute: Callable, observe: Callable,
     results: List[dict] = []
     for i, step in enumerate(steps, 1):
         op = step["op"]
+        if stopped and stopped():
+            return await _fail("USER_STOPPED", i, results, "用户已叫停", None, receipt(False))
         # 1) 执行前校验：ref 过期 / 坐标缺失（不做任何动作就拒绝）
         try:
             if op in ("click", "type") and step.get("ref"):
@@ -268,6 +271,8 @@ async def run_plan(plan: Any, *, execute: Callable, observe: Callable,
             res = {"ok": True, "evidence": False, "msg": str(res or "")}
         if res.get("ok") is False:
             code = str(res.get("code") or "BLOCKED")
+            if code in ("USER_ACTIVE", "USER_STOPPED", "SESSION_LOCKED"):
+                return await _fail(code, i, results, "操作已中止", None, receipt(False))
             if code not in FAIL_CODES:
                 code = "BLOCKED"
             return await _fail(code, i, results, "第 %d 步 %s 执行失败：%s"
@@ -1300,4 +1305,3 @@ class ObservationCache:
     def stats(self) -> Dict[str, int]:
         return {"hits": self.hits, "misses": self.misses, "reads": self.reads,
                 "size": len(self._rows)}
-
